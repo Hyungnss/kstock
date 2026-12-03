@@ -11,10 +11,11 @@ Python 3.11 을 쓴다.
 
 ```
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r requirements-dev.txt -c constraints.txt
 .venv\Scripts\python -m pytest -q
 ```
 
-- CI: push 와 pull request 때 GitHub Actions 가 `pytest` 를 돌린다 (`.github/workflows/ci.yml`).
+- CI: main 에 push 할 때와 pull request 때 GitHub Actions 가 `pytest` 를 돌린다 (`.github/workflows/ci.yml`).
+- 의존성: `requirements.txt` 는 실행에 필요한 직접 의존(== 고정), `requirements-dev.txt` 는 그에 더해 개발용(pytest), `constraints.txt` 는 CI 가 설치한 전체 패키지 버전이다. 실행만 할 때는 `pip install -r requirements.txt -c constraints.txt`. 버전을 올릴 때는 세 파일을 함께 고쳐 PR 로 올리고 CI 로 확인한다.
 - 데이터 출처와 코드 표: `docs/data-sources.md`
 - 쓸 수 있는 시각 표: `docs/availability.md`
