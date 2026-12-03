@@ -1,0 +1,5 @@
+pandas>=2.3
+yfinance>=1.8
+pykrx>=1.2
+finance-datareader>=0.9.202
+pytest>=9.0
