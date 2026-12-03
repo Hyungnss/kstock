@@ -100,9 +100,41 @@ def test_one_failure_does_not_stop_others():
     assert "| b | 2 | 실패 | 0 | - |" in table
 
 
+def test_empty_error_is_zero_rows():
+    class NoPrices(Exception):
+        pass
+
+    def missing():
+        raise NoPrices("no price data")
+
+    result = probe_sources.probe("src", "item", missing, empty_errors=(NoPrices,))
+    assert result.status == "0행"
+    assert result.detail == "NoPrices: no price data"
+    # empty_errors 에 없는 예외는 그대로 실패다.
+    result = probe_sources.probe("src", "item", lambda: 1 / 0, empty_errors=(NoPrices,))
+    assert result.status == "실패"
+
+
+def test_yfinance_prices_missing_is_zero_rows():
+    from yfinance.exceptions import YFPricesMissingError
+
+    def missing():
+        raise YFPricesMissingError("^XX", "period=1d")
+
+    probes = probe_sources.build_probes(datetime.date(2026, 12, 3))
+    yf_empty_errors = [e for source, _, _, e in probes if source == "yfinance"]
+    assert all(YFPricesMissingError in errors for errors in yf_empty_errors)
+    result = probe_sources.probe("yfinance", "^XX", missing, yf_empty_errors[0])
+    assert result.status == "0행"
+    assert "YFPricesMissingError" in result.detail
+    # 다른 출처는 이 예외를 0행으로 보지 않는다.
+    other = [e for source, _, _, e in probes if source != "yfinance"]
+    assert all(errors == () for errors in other)
+
+
 def test_build_probes_covers_requested_sources():
     probes = probe_sources.build_probes(datetime.date(2026, 12, 3))
-    names = [(source, item) for source, item, _ in probes]
+    names = [(source, item) for source, item, _, _ in probes]
     for ticker in ["^GSPC", "^IXIC", "^SOX", "^VIX", "EWY", "KRW=X", "^TNX"]:
         assert ("yfinance", ticker) in names
     for source in ["pykrx", "FinanceDataReader"]:

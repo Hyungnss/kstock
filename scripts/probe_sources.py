@@ -2,7 +2,8 @@
 
 출처별로 최근 10 거래일 일봉을 받아 성공 / 0행 / 실패, 행 수, 마지막 날짜만 출력한다.
 - 성공: 예외 없이 1행 이상 받음
-- 0행: 예외 없이 끝났지만 빈 표를 돌려줌 (휴장만 있는 기간, 출처가 조용히 막은 경우 등)
+- 0행: 예외 없이 끝났지만 빈 표를 돌려줌 (휴장만 있는 기간, 출처가 조용히 막은 경우 등).
+  출처가 "값 없음"을 예외로 알리는 경우(yfinance YFPricesMissingError)도 0행으로 본다
 - 실패: 예외가 남, 또는 표(DataFrame)가 아닌 것을 돌려줌
 하나가 실패해도 나머지는 계속하고, 마지막에 표로 요약한다.
 받은 데이터는 화면에 요약만 내고 파일로 저장하지 않는다.
@@ -51,19 +52,26 @@ def _last_date(frame):
     return str(value)[:10]
 
 
-def probe(source, item, fetch):
-    """fetch() 를 불러 결과를 성공 / 0행 / 실패로 나눈다. 예외는 밖으로 내지 않는다."""
+def _error_detail(e):
+    message = str(e).strip().splitlines()[0][:80] if str(e).strip() else ""
+    return f"{type(e).__name__}: {message}".rstrip(": ")
+
+
+def probe(source, item, fetch, empty_errors=()):
+    """fetch() 를 불러 결과를 성공 / 0행 / 실패로 나눈다. 예외는 밖으로 내지 않는다.
+
+    empty_errors 에 든 예외는 출처가 "값 없음"을 알리는 것으로 보고 0행으로 나눈다.
+    """
     import pandas as pd
 
     started = time.monotonic()
     try:
         frame = fetch()
     except Exception as e:  # 출처 하나의 실패가 전체를 멈추지 않게 모두 잡는다.
-        message = str(e).strip().splitlines()[0][:80] if str(e).strip() else ""
+        status = "0행" if empty_errors and isinstance(e, empty_errors) else "실패"
         return ProbeResult(
-            source, item, "실패",
-            detail=f"{type(e).__name__}: {message}".rstrip(": "),
-            seconds=time.monotonic() - started,
+            source, item, status,
+            detail=_error_detail(e), seconds=time.monotonic() - started,
         )
     elapsed = time.monotonic() - started
     if not isinstance(frame, pd.DataFrame):
@@ -82,10 +90,23 @@ def probe(source, item, fetch):
     )
 
 
+def _yfinance_empty_errors():
+    """yfinance 가 "가격 없음"을 알리는 예외. yfinance 를 불러올 수 없으면 빈 튜플."""
+    try:
+        from yfinance.exceptions import YFPricesMissingError
+    except ImportError:
+        return ()
+    return (YFPricesMissingError,)
+
+
 def build_probes(today):
-    """(출처, 항목, fetch) 목록. 도구는 fetch 안에서 불러와, 설치 문제도 그 출처의 실패로 남긴다."""
+    """(출처, 항목, fetch, empty_errors) 목록.
+
+    도구는 fetch 안에서 불러와, 설치 문제도 그 출처의 실패로 남긴다.
+    """
     start, end = _date_window(today)
     probes = []
+    yf_empty_errors = _yfinance_empty_errors()
 
     for ticker in YF_TICKERS:
         def fetch(ticker=ticker):
@@ -100,7 +121,7 @@ def build_probes(today):
                 auto_adjust=False,
             )
 
-        probes.append(("yfinance", ticker, fetch))
+        probes.append(("yfinance", ticker, fetch, yf_empty_errors))
 
     for name, code, kind, _ in KR_TARGETS:
         def fetch(code=code, kind=kind):
@@ -111,7 +132,7 @@ def build_probes(today):
                 return stock.get_index_ohlcv(s, e, code)
             return stock.get_market_ohlcv(s, e, code)
 
-        probes.append(("pykrx", f"{name} {code}", fetch))
+        probes.append(("pykrx", f"{name} {code}", fetch, ()))
 
     for name, _, _, code in KR_TARGETS:
         def fetch(code=code):
@@ -119,7 +140,7 @@ def build_probes(today):
 
             return fdr.DataReader(code, start.isoformat(), end.isoformat())
 
-        probes.append(("FinanceDataReader", f"{name} {code}", fetch))
+        probes.append(("FinanceDataReader", f"{name} {code}", fetch, ()))
 
     return probes
 
@@ -147,8 +168,8 @@ def main(today=None):
     start, end = _date_window(today)
     print(f"기간: {start} ~ {end} (달력 {LOOKBACK_DAYS}일 중 최근 {TRADING_DAYS} 거래일)")
     results = []
-    for source, item, fetch in build_probes(today):
-        result = probe(source, item, fetch)
+    for source, item, fetch, empty_errors in build_probes(today):
+        result = probe(source, item, fetch, empty_errors)
         results.append(result)
         print(
             f"[{result.status}] {source} {item}: {result.rows}행, "
