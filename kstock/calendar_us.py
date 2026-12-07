@@ -2,10 +2,14 @@
 
 - NYSE_HOLIDAYS / NYSE_EARLY_CLOSES 는 NYSE 공식 안내를 옮긴 것이다. 목록이 없는 해면 예외를 낸다.
   출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars),
+  2024: NYSE Group 2024·2025·2026 휴장·조기 마감 발표(2023-11) (https://ir.theice.com/press/news-details/2023/NYSE-Group-Announces-2024-2025-and-2026-Holiday-and-Early-Closings-Calendar/default.aspx),
+  2025: NYSE Group 2025·2026·2027 발표(2024) (https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx),
   2026: ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf),
   2025-01-09 카터 전 대통령 국장일 휴장: ICE 발표
   (https://ir.theice.com/press/news-details/2024/The-New-York-Stock-Exchange-Will-Close-Markets-on-January-9-to-Honor-the-Passing-of-Former-President-Jimmy-Carter-on-National-Day-of-Mourning/default.aspx).
 - 시각은 zoneinfo 로 바꾼다. 고정된 시차를 쓰지 않는다.
+- **세션 마감과 자료 공개는 다르다.** 여기서는 장이 끝났는지만 본다. 그 세션의 자료를 T 에 받을 수 있는지는
+  출처별 available_at(docs/availability.md)이 정한다. 특징값을 만들 때 둘을 함께 검사한다.
 """
 
 import datetime
@@ -87,7 +91,10 @@ class Overnight:
 
 
 def overnight(x):
-    """예측일 X(한국 거래일)의 밤사이: X 직전 한국 거래일 장 마감 뒤부터 X 의 T 까지 끝난 미국 세션."""
+    """예측일 X(한국 거래일)의 밤사이: X 직전 한국 거래일 장 마감 뒤부터 X 의 T 까지 끝난 미국 세션.
+
+    세션이 끝났다고 그 자료를 T 에 쓸 수 있는 것은 아니다. 자료마다 available_at <= T 도 따로 확인한다.
+    """
     if not is_business_day(x):
         raise ValueError(f"{x} 는 한국 거래일이 아닙니다. 휴장일에는 예측하지 않습니다.")
     start = datetime.datetime.combine(previous_kr_trading_day(x), KR_CLOSE, tzinfo=KST)

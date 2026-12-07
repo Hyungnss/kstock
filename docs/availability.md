@@ -60,7 +60,8 @@
 ### 미국 휴장일과 밤사이 범위
 
 - `kstock/calendar_us.py` 의 `NYSE_HOLIDAYS`·`NYSE_EARLY_CLOSES`(13:00 ET 조기 마감)가 2024~2026 NYSE 달력이다. 목록이 없는 해면 예외를 낸다.
-  - 출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars), ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf). 2025-01-09(카터 전 대통령 국장일) 임시 휴장은 ICE 발표.
+  - 출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars), ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf). 지금 NYSE 페이지는 2026~2028 만 보여 주므로, 2024·2025 는 그해 달력을 낸 NYSE Group 발표(ICE 보도자료, 주소는 `kstock/calendar_us.py`)를 출처로 둔다. 2025-01-09(카터 전 대통령 국장일) 임시 휴장은 ICE 발표.
 - 미 국채 금리(재무부)는 채권시장 달력을 따라 NYSE 와 다르다. 예: 2026-11-11 재향군인의 날은 NYSE 는 열리고 재무부 값은 없다.
+- **세션 마감 ≠ 자료 공개.** `overnight` 은 장이 끝났는지만 본다. 그 세션 자료를 T 에 쓸 수 있는지는 위 표의 출처별 시각(available_at)이 정한다.
 - `overnight(X)`: 예측일 X 의 밤사이 = X 직전 한국 거래일 15:30 KST 뒤부터 X 의 T(07:40 KST)까지 **마감한** 미국 정규장 목록(계획서 4-3). 세션이 없으면 "밤사이 미국 장 없음"(`no_us_session`), 조기 마감 세션이 있으면 "장 짧음"(`has_early_close`).
   - 예: 2026-09-28(추석 연휴 뒤)은 미국 9/23·24·25 세 세션, 2026-11-27 은 추수감사절이라 세션 없음, 2026-11-30 은 11/27 조기 마감 한 세션.
