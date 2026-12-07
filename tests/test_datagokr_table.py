@@ -1,0 +1,74 @@
+"""원주가 표 변환과 쓸 수 있는 시각 시험. 직접 만든 가짜 응답만 쓴다."""
+
+import datetime
+import json
+from pathlib import Path
+
+import pytest
+
+from kstock.availability import KST, datagokr_available_at, next_business_day, usable_at
+from kstock.sources import datagokr
+
+FIXTURES = Path(__file__).parent / "fixtures" / "datagokr"
+
+
+def items(name):
+    item = json.loads((FIXTURES / name).read_text(encoding="utf-8"))["response"]["body"]["items"]["item"]
+    return item if isinstance(item, list) else [item]
+
+
+def stock_table():
+    rows = [i for i in items("stock.json") if i["srtnCd"] == "005930"]
+    return datagokr.to_price_table(rows, "stock")
+
+
+def test_stock_table_raw_prices():
+    table = stock_table()
+    assert list(table.columns) == datagokr.TABLE_COLUMNS
+    assert list(table["base_date"]) == [datetime.date(2026, 12, 3), datetime.date(2026, 12, 4)]  # 날짜순
+    last = table.iloc[1]
+    assert (last["code"], last["name"]) == ("005930", "가짜전자")
+    assert (last["open"], last["high"], last["low"], last["close"], last["volume"]) == (1000, 1200, 900, 1100, 5000)
+
+
+def test_index_table():
+    table = datagokr.to_price_table(items("index.json"), "index")
+    assert (table.iloc[0]["code"], table.iloc[0]["name"]) == ("코스피", "코스피")
+    assert table.iloc[0]["close"] == pytest.approx(1234.56)
+
+
+def test_empty_table_keeps_columns():
+    table = datagokr.to_price_table([], "stock")
+    assert table.empty
+    assert list(table.columns) == datagokr.TABLE_COLUMNS
+
+
+def test_bad_items():
+    with pytest.raises(datagokr.DataGoKrError, match="KeyError"):
+        datagokr.to_price_table([{"basDt": "20261204", "srtnCd": "005930"}], "stock")
+    row = dict(items("stock.json")[0], clpr="천원")
+    with pytest.raises(datagokr.DataGoKrError, match="ValueError"):
+        datagokr.to_price_table([row], "stock")
+
+
+def test_friday_available_monday_1300():
+    friday = stock_table().iloc[1]
+    assert friday["base_date"] == datetime.date(2026, 12, 4)
+    assert friday["available_at"] == datetime.datetime(2026, 12, 7, 13, 0, tzinfo=KST)
+    assert datagokr_available_at(datetime.date(2026, 12, 3)) == datetime.datetime(2026, 12, 4, 13, 0, tzinfo=KST)
+
+
+def test_next_business_day_skips_weekend():
+    assert next_business_day(datetime.date(2026, 12, 4)) == datetime.date(2026, 12, 7)  # 금 → 월
+    assert next_business_day(datetime.date(2026, 12, 5)) == datetime.date(2026, 12, 7)  # 토 → 월
+    assert next_business_day(datetime.date(2026, 12, 7)) == datetime.date(2026, 12, 8)  # 월 → 화
+
+
+def test_usable_at_blocks_values_after_t():
+    table = stock_table()
+    t = datetime.datetime(2026, 12, 7, 7, 40, tzinfo=KST)  # 월요일 T: 금요일 값은 아직 못 씀
+    assert list(usable_at(table, t)["base_date"]) == [datetime.date(2026, 12, 3)]
+    assert len(usable_at(table, t.replace(hour=13))) == 2  # 13:00 부터 씀
+    assert len(usable_at(table, t.replace(hour=12, minute=59))) == 1
+    with pytest.raises(ValueError):
+        usable_at(table, datetime.datetime(2026, 12, 7, 13))  # 시간대 없는 시각은 거부
