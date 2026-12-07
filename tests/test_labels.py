@@ -1,0 +1,64 @@
+"""정답 라벨 시험. 임시 DB 와 손으로 넣은 값만 쓴다."""
+
+import datetime
+
+import pytest
+
+from kstock import labels, store
+from kstock.availability import KST, datagokr_available_at
+
+D = datetime.date
+SRC = "datagokr_stock"
+
+
+def kst(*args):
+    return datetime.datetime(*args, tzinfo=KST)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    conn = store.connect(tmp_path / "k.sqlite")
+    prices = {  # 날짜: (시가, 종가)
+        D(2026, 9, 22): (100, 100), D(2026, 9, 23): (101, 200),  # 9/24~25 추석 휴장
+        D(2026, 9, 28): (210, 190), D(2026, 9, 29): (190, 195), D(2026, 9, 30): (194, 196),
+        D(2026, 10, 1): (0, 196),  # 거래정지 등으로 시가 0
+    }
+    rows = [{"code": "005930", "base_date": d, "open": o, "high": o, "low": o, "close": c, "volume": 1,
+             "available_at": datagokr_available_at(d)} for d, (o, c) in prices.items()]
+    store.save_prices(conn, SRC, rows, kst(2026, 10, 5, 9, 0))
+    return conn
+
+
+LATE = kst(2026, 10, 5, 9, 0)
+
+
+def test_up_down_flat_against_previous_business_day_close(conn):
+    up = labels.make_label(conn, SRC, "005930", D(2026, 9, 28), LATE)  # 직전 거래일은 9/23 (추석 건너뜀)
+    assert (up.status, up.direction, up.prev_close, up.open, up.close) == ("완료", "오름", 200, 210, 190)
+    assert up.gap_rate == pytest.approx(0.05) and up.close_rate == pytest.approx(-0.05)
+    flat = labels.make_label(conn, SRC, "005930", D(2026, 9, 29), LATE)
+    assert (flat.direction, flat.gap_rate) == ("보합", 0.0)  # 시가 190 = 전날 종가 190
+    assert labels.make_label(conn, SRC, "005930", D(2026, 9, 30), LATE).direction == "내림"  # 194 < 195
+    assert labels.direction(0.001, threshold=0.002) == "보합"
+
+
+def test_holiday_makes_no_label(conn):
+    assert labels.make_label(conn, SRC, "005930", D(2026, 9, 24), LATE) is None
+    days = [D(2026, 9, 23), D(2026, 9, 24), D(2026, 9, 25), D(2026, 9, 28)]
+    assert [label.date for label in labels.make_labels(conn, SRC, "005930", days, LATE)] == [D(2026, 9, 23), D(2026, 9, 28)]
+
+
+def test_pending_until_available(conn):
+    x = D(2026, 9, 28)  # 9/28 값 공개 = 9/29 13:00
+    assert labels.make_label(conn, SRC, "005930", x, kst(2026, 9, 29, 12, 59)).status == "대기"  # 값은 DB 에 있어도
+    assert labels.make_label(conn, SRC, "005930", x, kst(2026, 9, 29, 13, 0)).status == "완료"
+    no_row = D(2026, 10, 2)  # 공개 = 10/6(화) 13:00 (10/5 개천절 대체 휴장)
+    assert labels.make_label(conn, SRC, "005930", no_row, kst(2026, 10, 6, 12, 59)).status == "대기"  # 아직 공개 전
+    assert labels.make_label(conn, SRC, "005930", no_row, kst(2026, 10, 6, 13, 0)).status == "없음"  # 지났는데 없음
+
+
+def test_missing_and_bad_values(conn):
+    assert labels.make_label(conn, SRC, "005930", D(2026, 9, 22), LATE).status == "없음"  # 전 거래일 9/21 없음
+    assert labels.make_label(conn, SRC, "005930", D(2026, 10, 1), LATE).status == "없음"  # 시가 0
+    with pytest.raises(ValueError, match="시간대"):
+        labels.make_label(conn, SRC, "005930", D(2026, 9, 28), datetime.datetime(2026, 10, 5))
