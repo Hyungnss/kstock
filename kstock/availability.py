@@ -8,10 +8,10 @@ DATAGOKR_RELEASE_TIME = datetime.time(13, 0)
 
 
 # KRX 유가증권시장 휴장일(주말 제외). 공휴일·대체공휴일·임시공휴일·선거일·근로자의 날·연말 휴장(12-31)을 합친 목록이다.
-# 출처: 한국거래소 휴장일 안내(krx.co.kr 시장운영 > 휴장일)와 그 보도. 2025-01-27 임시공휴일·2025-06-03 대선일
+# 출처: 한국거래소 휴장일 안내(krx.co.kr 시장운영 > 휴장일, 공식 안내 주소는 확인하지 못함)와 그 보도. 2025-01-27 임시공휴일·2025-06-03 대선일
 # (비즈워치 2025-01-16, 2025-05-20), 2025-12-31 연말 휴장(한국경제 2025-12-18), 2026-06-03 지방선거일·
 # 2026-07-17 제헌절(비즈워치 2026-05-20). 자세한 출처는 docs/availability.md "한국 휴장일".
-# 틀릴 때는 늘 "늦게" 쪽으로 틀리게 한다: 확실하지 않은 날은 휴장으로 넣는다(넣으면 공개 시각이 늦어질 뿐이다).
+# 이 목록은 확인한 휴장일만 둔다(거래일 달력으로도 쓴다). 확실하지 않은 날은 아래 UNCERTAIN_CLOSED 에 둔다.
 # 해가 바뀌면 KRX 가 12월에 내는 다음 해 휴장일 안내를 보고 그 해를 통째로 넣는다.
 KRX_HOLIDAYS = {
     2024: (
@@ -24,14 +24,15 @@ KRX_HOLIDAYS = {
     ),
     2026: (
         "01-01", "02-16", "02-17", "02-18", "03-02", "05-01", "05-05", "05-25", "06-03", "07-17",
-        "08-17", "09-24", "09-25",
-        "09-28",  # 추석 대체공휴일 여부 확인 못 함 → 늦게 쪽으로 휴장으로 둠
-        "10-05", "10-09", "12-25", "12-31",
+        "08-17", "09-24", "09-25", "10-05", "10-09", "12-25", "12-31",
     ),
 }
 _HOLIDAYS = {
     datetime.date.fromisoformat(f"{year}-{md}") for year, days in KRX_HOLIDAYS.items() for md in days
 }
+# 휴장인지 확실하지 않은 날. 공개 시각 계산에서만 휴장으로 쳐서 늘 "늦게" 쪽으로 틀리게 한다.
+# 거래일 달력(next_business_day)에는 넣지 않는다. 확인되면 KRX_HOLIDAYS 로 옮기거나 지운다.
+UNCERTAIN_CLOSED = frozenset()
 
 
 def is_business_day(day):
@@ -41,10 +42,10 @@ def is_business_day(day):
     return day.weekday() < 5 and day not in _HOLIDAYS
 
 
-def next_business_day(day):
-    """day 다음 KRX 영업일. 주말과 KRX 휴장일을 건너뛴다."""
+def next_business_day(day, skip=frozenset()):
+    """day 다음 KRX 영업일. 주말과 KRX 휴장일, 그리고 skip 에 든 날을 건너뛴다."""
     day += datetime.timedelta(days=1)
-    while not is_business_day(day):
+    while not is_business_day(day) or day in skip:
         day += datetime.timedelta(days=1)
     return day
 
@@ -53,8 +54,10 @@ def datagokr_available_at(day):
     """금융위원회 시세 API 의 날짜 D 값 공개 시각 = D 다음 영업일 13:00 KST.
 
     근거: 공공데이터포털 안내 "데이터 갱신은 기준일자로부터 영업일 하루 뒤 오후 1시 이후".
+    확실하지 않은 휴장일(UNCERTAIN_CLOSED)도 휴장으로 쳐서, 틀려도 늦게 나오게 한다.
     """
-    return datetime.datetime.combine(next_business_day(day), DATAGOKR_RELEASE_TIME, tzinfo=KST)
+    release_day = next_business_day(day, skip=UNCERTAIN_CLOSED)
+    return datetime.datetime.combine(release_day, DATAGOKR_RELEASE_TIME, tzinfo=KST)
 
 
 def usable_at(table, t):

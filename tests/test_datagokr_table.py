@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from kstock import availability
 from kstock.availability import KRX_HOLIDAYS, KST, datagokr_available_at, next_business_day, usable_at
 from kstock.sources import datagokr
 
@@ -70,6 +71,7 @@ def test_next_business_day_skips_weekend():
         (datetime.date(2026, 12, 24), datetime.date(2026, 12, 28)),  # 목 → 성탄절(금)·주말 → 월
         (datetime.date(2026, 2, 13), datetime.date(2026, 2, 19)),  # 금 → 주말·설 연휴(2/16~18) → 목
         (datetime.date(2025, 10, 2), datetime.date(2025, 10, 10)),  # 목 → 개천절·추석·대체·한글날 → 금
+        (datetime.date(2026, 9, 23), datetime.date(2026, 9, 28)),  # 수 → 추석(9/24~26, 대체 없음)·일 → 월
         (datetime.date(2025, 12, 30), datetime.date(2026, 1, 2)),  # 화 → 연말 휴장(12/31)·신정 → 금
     ],
 )
@@ -79,6 +81,12 @@ def test_next_business_day_skips_krx_holidays(day, expected):
 
 def test_holiday_available_at_is_not_early():
     assert datagokr_available_at(datetime.date(2026, 12, 24)) == datetime.datetime(2026, 12, 28, 13, 0, tzinfo=KST)
+
+
+def test_uncertain_closed_only_delays_release(monkeypatch):
+    monkeypatch.setattr(availability, "UNCERTAIN_CLOSED", frozenset({datetime.date(2026, 9, 28)}))
+    assert next_business_day(datetime.date(2026, 9, 23)) == datetime.date(2026, 9, 28)  # 거래일 달력은 그대로
+    assert datagokr_available_at(datetime.date(2026, 9, 23)) == datetime.datetime(2026, 9, 29, 13, 0, tzinfo=KST)
 
 
 def test_year_without_holiday_list_raises():
