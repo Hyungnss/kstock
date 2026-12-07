@@ -7,6 +7,9 @@
 - revision 값을 쓸 때 공개 시각은 max(available_at, fetched_at) 이다. 고쳐진 값은 받기(fetched_at) 전에는 알 수 없었다.
   revisions 의 available_at 은 규칙상 공개 시각일 뿐이라, 그대로 쓰면 미래 정보가 섞인다.
 - 날짜·시각은 ISO 글자로 둔다. fetched_at 은 UTC, available_at 은 KST.
+- source_updated_at(UTC, 없으면 NULL): 출처가 적어 준 "마지막으로 고친 시각"(예: 재무부 항목 <updated>).
+  공개 시각에는 쓰지 않고 늦게 올라온 날을 찾는 감시용으로만 남긴다. 값 비교에는 들어가지 않는다.
+  나중에 더한 열이라, 예전 DB 는 connect 할 때 열을 더한다.
 - 종목과 지수는 같은 표에 넣고 source 로 나눈다(datagokr_stock, datagokr_index).
 """
 
@@ -17,21 +20,21 @@ from pathlib import Path
 from kstock.availability import KST
 
 VALUE_COLUMNS = ("open", "high", "low", "close", "volume")
-_COLUMNS = ("source", "code", "date", *VALUE_COLUMNS, "fetched_at", "available_at")
+_COLUMNS = ("source", "code", "date", *VALUE_COLUMNS, "fetched_at", "available_at", "source_updated_at")
 _INSERT = f"INSERT INTO {{table}} ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS raw_prices (
     source TEXT NOT NULL, code TEXT NOT NULL, date TEXT NOT NULL,
     open REAL, high REAL, low REAL, close REAL, volume REAL,
-    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL, source_updated_at TEXT,
     PRIMARY KEY (source, code, date)
 );
 CREATE TABLE IF NOT EXISTS revisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL, code TEXT NOT NULL, date TEXT NOT NULL,
     open REAL, high REAL, low REAL, close REAL, volume REAL,
-    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL
+    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL, source_updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS revisions_key ON revisions (source, code, date);
 """
@@ -43,12 +46,16 @@ def connect(path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
+    for table in ("raw_prices", "revisions"):  # source_updated_at 이 없던 예전 DB
+        if "source_updated_at" not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN source_updated_at TEXT")
+    conn.commit()
     return conn
 
 
-def _iso_utc(t):
+def _iso_utc(t, name="fetched_at"):
     if t.tzinfo is None:
-        raise ValueError("fetched_at 에는 시간대가 있어야 합니다.")
+        raise ValueError(f"{name} 에는 시간대가 있어야 합니다.")
     return t.astimezone(datetime.timezone.utc).isoformat()
 
 
@@ -70,7 +77,8 @@ def save_prices(conn, source, rows, fetched_at):
             if available_at.tzinfo is None:
                 raise ValueError("available_at 에는 시간대가 있어야 합니다.")
             record = (source, str(row["code"]), row["base_date"].isoformat(),
-                      *(_plain(row[c]) for c in VALUE_COLUMNS), fetched, available_at.astimezone(KST).isoformat())
+                      *(_plain(row[c]) for c in VALUE_COLUMNS), fetched, available_at.astimezone(KST).isoformat(),
+                      _iso_utc(updated, "source_updated_at") if (updated := row.get("source_updated_at")) else None)
             known = _latest_values(conn, record[:3])
             if known is None:
                 conn.execute(_INSERT.format(table="raw_prices"), record)
