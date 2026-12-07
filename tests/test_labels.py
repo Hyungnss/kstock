@@ -57,6 +57,17 @@ def test_pending_until_available(conn):
     assert labels.make_label(conn, SRC, "005930", no_row, kst(2026, 10, 6, 13, 0)).status == "없음"  # 지났는데 없음
 
 
+def test_gap_beyond_price_limit_needs_check(conn):
+    rows = [{"code": "000660", "base_date": d, "open": o, "high": o, "low": o, "close": c, "volume": 1,
+             "available_at": datagokr_available_at(d)} for d, o, c in
+            [(D(2026, 9, 23), 50000, 50000), (D(2026, 9, 28), 1000, 1010)]]  # 50:1 액면분할 같은 날
+    store.save_prices(conn, SRC, rows, LATE)
+    split = labels.make_label(conn, SRC, "000660", D(2026, 9, 28), LATE)
+    assert (split.status, split.direction, split.gap_rate) == ("확인 필요", None, pytest.approx(-0.98))
+    store.save_prices(conn, "datagokr_index", rows, LATE)  # 지수에는 적용하지 않음
+    assert labels.make_label(conn, "datagokr_index", "000660", D(2026, 9, 28), LATE).direction == "내림"
+
+
 def test_missing_and_bad_values(conn):
     assert labels.make_label(conn, SRC, "005930", D(2026, 9, 22), LATE).status == "없음"  # 전 거래일 9/21 없음
     assert labels.make_label(conn, SRC, "005930", D(2026, 10, 1), LATE).status == "없음"  # 시가 0

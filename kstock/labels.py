@@ -5,6 +5,9 @@
 - 함께 남기는 값: 시가, 종가, 전 거래일 종가, 갭률(시가/전날 종가 - 1), 종가 변화율(종가/전날 종가 - 1).
 - 정답은 값이 공개된 뒤에만 만든다. 행의 available_at 이 now 보다 늦으면, 또는 행이 없는데 아직 공개 전이면 "대기".
   행이 없는데 공개 시각이 지났으면 "없음"(수집 실패 등). KRX 휴장일이면 라벨을 만들지 않는다(None).
+- 종목의 갭률이 ±30%(가격제한폭)를 넘으면 "확인 필요"로 두고 방향을 비워 채점에서 뺀다. 원시 전날 종가 대비로
+  그보다 크게 벌어졌다면 기준가가 조정된 날(액면분할·무상증자 권리락 등)이다(계획서 3장 "분할·배당락일 표시"의
+  최소 장치). 작은 권리락·현금 배당락은 못 잡는다. 지수에는 적용하지 않는다.
 - raw_prices 의 처음 받은 값만 쓴다. revisions 는 쓰지 않는다.
 """
 
@@ -14,15 +17,17 @@ from dataclasses import dataclass
 from kstock.availability import datagokr_available_at, is_business_day
 
 FLAT_THRESHOLD = 0.0  # 보합 기준: |갭률| 이 이 값 이하. 계획서 2장 "시가 = 전날 종가"
+PRICE_LIMIT = 0.30  # 유가증권·코스닥 가격제한폭(기준가 대비 ±30%)
+LIMIT_CHECKED_SOURCES = frozenset({"datagokr_stock"})  # 종목만. 지수는 분할이 없다
 UP, DOWN, FLAT = "오름", "내림", "보합"
-READY, PENDING, MISSING = "완료", "대기", "없음"
+READY, PENDING, MISSING, CHECK = "완료", "대기", "없음", "확인 필요"
 
 
 @dataclass(frozen=True)
 class Label:
     date: datetime.date
     code: str
-    status: str  # 완료 / 대기 / 없음
+    status: str  # 완료 / 대기 / 없음 / 확인 필요
     direction: str = None  # 오름 / 내림 / 보합 (완료일 때만)
     open: float = None
     close: float = None
@@ -69,7 +74,10 @@ def make_label(conn, source, code, x, now, expected_available_at=datagokr_availa
     if not prev_close or not open_ or close is None:
         return Label(x, code, MISSING)  # 거래정지 등으로 값이 0·빈 값
     gap = open_ / prev_close - 1
-    return Label(x, code, READY, direction(gap), open_, close, prev_close, gap, close / prev_close - 1)
+    values = (open_, close, prev_close, gap, close / prev_close - 1)
+    if source in LIMIT_CHECKED_SOURCES and abs(gap) > PRICE_LIMIT:
+        return Label(x, code, CHECK, None, *values)  # 값은 남기고 방향은 비움(채점에서 뺌)
+    return Label(x, code, READY, direction(gap), *values)
 
 
 def make_labels(conn, source, code, days, now, **kwargs):
