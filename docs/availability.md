@@ -56,3 +56,11 @@
   - 2025-12-31 연말 휴장: 한국경제 2025-12-18 (https://www.hankyung.com/article/2025121825891)
   - 2026-06-03 지방선거일, 2026-07-17 제헌절(2026년부터 공휴일) 휴장: 비즈워치 2026-05-20 (https://news.bizwatch.co.kr/article/market/2026/05/20/0023)
 - 해마다 12월에 KRX 가 내는 다음 해 휴장일 안내로 그 해를 통째로 넣고, 연중 임시공휴일·선거일이 생기면 더한다.
+
+### 미국 휴장일과 밤사이 범위
+
+- `kstock/calendar_us.py` 의 `NYSE_HOLIDAYS`·`NYSE_EARLY_CLOSES`(13:00 ET 조기 마감)가 2024~2026 NYSE 달력이다. 목록이 없는 해면 예외를 낸다.
+  - 출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars), ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf). 2025-01-09(카터 전 대통령 국장일) 임시 휴장은 ICE 발표.
+- 미 국채 금리(재무부)는 채권시장 달력을 따라 NYSE 와 다르다. 예: 2026-11-11 재향군인의 날은 NYSE 는 열리고 재무부 값은 없다.
+- `overnight(X)`: 예측일 X 의 밤사이 = X 직전 한국 거래일 15:30 KST 뒤부터 X 의 T(07:40 KST)까지 **마감한** 미국 정규장 목록(계획서 4-3). 세션이 없으면 "밤사이 미국 장 없음"(`no_us_session`), 조기 마감 세션이 있으면 "장 짧음"(`has_early_close`).
+  - 예: 2026-09-28(추석 연휴 뒤)은 미국 9/23·24·25 세 세션, 2026-11-27 은 추수감사절이라 세션 없음, 2026-11-30 은 11/27 조기 마감 한 세션.
