@@ -6,6 +6,7 @@
 """
 
 import datetime
+import http.client
 import json
 import os
 import time
@@ -88,6 +89,8 @@ class DataGoKrClient:
             raise MissingKeyError(f"환경 변수 {KEY_ENV} 에 공공데이터포털 인증키를 넣어 주세요.")
         # 포털의 Encoding 키(% 포함)를 넣어도 두 번 인코딩되지 않게 Decoding 키로 맞춘다.
         self.__key = urllib.parse.unquote(key)
+        if max_attempts < 1:
+            raise ValueError("max_attempts 는 1 이상이어야 합니다.")
         self._transport = transport or _urlopen
         self.page_size, self.max_attempts, self.retry_wait = page_size, max_attempts, retry_wait
         self.daily_limit, self.timeout, self._sleep = daily_limit, timeout, sleep
@@ -98,7 +101,7 @@ class DataGoKrClient:
         return f"DataGoKrClient(calls_today={self.calls_today()})"
 
     def calls_today(self):
-        """오늘(KST) 보낸 HTTP 요청 수. 다시 시도한 요청도 센다(포털 한도에 모두 잡힘)."""
+        """오늘(KST) 이 객체 기준으로 보낸 HTTP 요청 수. 다시 시도한 요청도 센다(포털 한도에 모두 잡힘)."""
         return self._calls.get(self._now().date(), 0)
 
     def _redact(self, text):
@@ -114,8 +117,7 @@ class DataGoKrClient:
 
     def _request(self, url, params):
         query = urllib.parse.urlencode({"serviceKey": self.__key, "resultType": "json", **params})
-        last = None
-        for attempt in range(self.max_attempts):
+        for attempt in range(self.max_attempts):  # max_attempts >= 1 이라 last 는 늘 정해짐
             if attempt:
                 self._sleep(self.retry_wait * attempt)
             self._count_call()
@@ -123,13 +125,14 @@ class DataGoKrClient:
                 return parse_response(self._transport(f"{url}?{query}", self.timeout))
             except urllib.error.HTTPError as e:
                 last = DataGoKrError(self._redact(f"HTTP 오류 {e.code}"), code=f"HTTP{e.code}")
+                e.close()
                 if e.code < 500:
                     break
             except DataGoKrError as e:
                 last = DataGoKrError(self._redact(str(e)), code=e.code)
                 if e.code not in _RETRY_CODES:
                     break
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 last = DataGoKrError(self._redact(f"연결 오류: {type(e).__name__}: {e}"))
         raise last
 

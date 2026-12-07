@@ -1,6 +1,7 @@
 """금융위원회 시세 API 클라이언트 시험. 실제 호출 없이 가짜 응답만 쓴다 (표 변환은 test_datagokr_table.py)."""
 
 import datetime
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -78,8 +79,7 @@ def test_stock_query_and_exact_filter():
     c, t = client(fixture("stock.json"))
     table = c.stock_prices("005930", datetime.date(2026, 12, 3), datetime.date(2026, 12, 4))
     assert (t.params(0)["likeSrtnCd"], t.params(0)["resultType"]) == ("005930", "json")
-    assert t.params(0)["beginBasDt"] == "20261203"
-    assert t.params(0)["endBasDt"] == "20261205"  # 끝 날짜를 넣기 위해 하루 뒤
+    assert (t.params(0)["beginBasDt"], t.params(0)["endBasDt"]) == ("20261203", "20261205")  # 끝 날짜를 넣으려고 하루 뒤
     assert list(table["code"]) == ["005930", "005930"]  # 부분 일치한 0059300 은 빠짐
     only_friday = client(fixture("stock.json"))[0].stock_prices(
         "005930", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))
@@ -96,11 +96,8 @@ def test_empty_responses():
 def test_pagination():
     row = json.loads(fixture("stock.json"))["response"]["body"]["items"]["item"][0]
     c, t = client(page([row, row], 3), page([row], 3), page_size=2)
-    rows = c.fetch_all(datagokr.STOCK_URL, {})
-    assert len(rows) == 3
-    assert [t.params(i)["pageNo"] for i in range(2)] == ["1", "2"]
-    assert t.params(0)["numOfRows"] == "2"
-    assert c.calls_today() == 2
+    assert len(c.fetch_all(datagokr.STOCK_URL, {})) == 3 and c.calls_today() == 2
+    assert [(t.params(i)["pageNo"], t.params(i)["numOfRows"]) for i in range(2)] == [("1", "2"), ("2", "2")]
 
 
 @pytest.mark.parametrize("code,msg", [("30", "SERVICE_KEY_IS_NOT_REGISTERED_ERROR"),
@@ -109,34 +106,33 @@ def test_key_and_limit_errors_not_retried(code, msg):
     c, t = client(gateway_error(code, msg), fixture("stock.json"))
     with pytest.raises(datagokr.DataGoKrError) as info:
         c.stock_prices("005930", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))
-    assert info.value.code == code
-    assert msg in str(info.value)
+    assert info.value.code == code and msg in str(info.value)
     assert len(t.urls) == 1 and "FAKE" not in str(info.value)
 
 
 def test_server_errors_retried():
     waits = []
-    c, t = client(page([], 0, code="05"), http_error(502), fixture("index.json"), sleep=waits.append)
+    c, t = client(page([], 0, code="05"), http_error(502), http.client.IncompleteRead(b""), fixture("index.json"),
+                  sleep=waits.append, max_attempts=4)
     assert len(c.index_prices("코스피", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))) == 1
-    assert waits == [0.5, 1.0]
-    assert len(t.urls) == c.calls_today() == 3  # 다시 시도한 요청도 셈
+    assert waits == [0.5, 1.0, 1.5] and len(t.urls) == c.calls_today() == 4  # 다시 시도한 요청도 셈
 
 
 def test_network_error_message_hides_key():
     url = f"https://apis.data.go.kr/x?serviceKey={urllib.parse.quote_plus(KEY)}&raw={KEY}"
-    errors = [urllib.error.URLError(f"timed out for {url}") for _ in range(3)]
-    c, t = client(*errors)
+    c, t = client(*[urllib.error.URLError(f"timed out for {url}") for _ in range(3)])
     with pytest.raises(datagokr.DataGoKrError) as info:
         c.stock_prices("005930", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))
-    assert len(t.urls) == 3
-    assert "***" in str(info.value) and "FAKE" not in str(info.value)
+    assert len(t.urls) == 3 and "***" in str(info.value) and "FAKE" not in str(info.value)
 
 
-def test_http_4xx_not_retried():
+def test_http_4xx_not_retried_and_max_attempts_checked():
     c, t = client(http_error(403), fixture("stock.json"))
     with pytest.raises(datagokr.DataGoKrError, match="HTTP 오류 403"):
         c.stock_prices("005930", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))
     assert len(t.urls) == 1
+    with pytest.raises(ValueError, match="max_attempts"):
+        client(max_attempts=0)
 
 
 def test_bad_response_body():
