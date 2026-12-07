@@ -1,0 +1,5 @@
+{"response": {"header": {"resultCode": "00", "resultMsg": "NORMAL SERVICE."},
+ "body": {"numOfRows": 10, "pageNo": 1, "totalCount": 1, "items": {"item":
+  {"basDt": "20261204", "idxNm": "코스피", "idxCsf": "KOSPI시리즈", "clpr": "1234.56", "vs": "1.23", "fltRt": "0.10",
+   "mkp": "1230.00", "hipr": "1240.10", "lopr": "1220.05", "trqu": "123456"}
+ }}}}

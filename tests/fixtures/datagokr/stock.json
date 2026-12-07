@@ -1,0 +1,9 @@
+{"response": {"header": {"resultCode": "00", "resultMsg": "NORMAL SERVICE."},
+ "body": {"numOfRows": 10, "pageNo": 1, "totalCount": 3, "items": {"item": [
+  {"basDt": "20261204", "srtnCd": "005930", "isinCd": "KR0000000001", "itmsNm": "가짜전자", "mrktCtg": "KOSPI",
+   "clpr": "1100", "vs": "100", "fltRt": "10.00", "mkp": "1000", "hipr": "1200", "lopr": "900", "trqu": "5000"},
+  {"basDt": "20261203", "srtnCd": "005930", "isinCd": "KR0000000001", "itmsNm": "가짜전자", "mrktCtg": "KOSPI",
+   "clpr": "1000", "vs": "0", "fltRt": "0.00", "mkp": "1010", "hipr": "1050", "lopr": "990", "trqu": "4000"},
+  {"basDt": "20261204", "srtnCd": "0059300", "isinCd": "KR0000000002", "itmsNm": "다른종목", "mrktCtg": "KOSDAQ",
+   "clpr": "1", "vs": "0", "fltRt": "0.00", "mkp": "1", "hipr": "1", "lopr": "1", "trqu": "1"}
+ ]}}}}
