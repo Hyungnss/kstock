@@ -22,7 +22,7 @@
 | pykrx / FinanceDataReader / yfinance **쓰지 않음(약관)** | 한국 주가·지수 **시가** (D) | D 09:00 이후 (개장 시각이 바뀌는 날 다름) | 정답 값이라 T(07:40)에는 쓰지 않음. 수능일 10:00 개장 등 (계획서 4-4) |
 | FRED **쓰지 않음(약관)** | 미 국채 10년 `DGS10` | 다음 영업일 오후 이후 (정확한 시각 확인 필요) → **하루 늦게만 씀** | 계획서 3장·4-2 |
 | FRED **쓰지 않음(약관)** | 달러/원 `DEXKOUS` | 확인 필요 → **하루 늦게만 씀** | 공개 주기 확인 필요 |
-| 미 재무부 Daily Treasury Par Yield Curve Rates XML | 미 국채 금리 (D) | D 18:00 ET 이후 = D+1 07:00(서머타임) / 08:00(표준시) KST, 늦어질 수 있음 → **T 에는 D-1 값만 씀** | 재무부 안내 "usually available ... by 6:00 PM Eastern Time each trading day, but may be delayed" (`plans/kstock-약관검토.md` 3차 1번) |
+| 미 재무부 Daily Treasury Par Yield Curve Rates XML | 미 국채 금리 (D) | **max(D 18:00 ET, D+1 한국 날짜 07:41, 항목 `<updated>`)** (코드: `kstock.sources.treasury.available_at`). 18:00 ET 는 D+1 07:00(서머타임) / 08:00(표준시) KST 라, 07:41 이 여름에도 **T 에는 D-1 값만 쓰게** 막는다. 받은 사본이 오래됐으면 `freshness` 로 표시 | 재무부 안내 "usually available ... by 6:00 PM Eastern Time each trading day, but may be delayed" (`plans/kstock-약관검토.md` 3차 1번) |
 | 한국은행 ECOS | 원/달러 매매기준율 | 확인 필요 → **하루 늦게만 씀** | 서울 외환시장 기준 시각 확인 필요 (계획서 4-2) |
 | 뉴스 (3단계) | 제목·요약 | 발행 시각과 처음 받은 시각 중 **늦은 쪽** | 계획서 4-5 |
 | 공공데이터포털 금융위원회 주식시세정보·지수시세정보 | 한국 주가·지수 일봉 전체 (D) | **D 다음 KRX 영업일 13:00 KST** (코드: `kstock.availability.datagokr_available_at`). 예측일 X 의 T 에는 **X 의 2 영업일 전 값까지만** 씀 (직전 영업일 종가는 못 씀) | 공공데이터포털 안내 "데이터 갱신은 기준일자로부터 영업일 하루 뒤 오후 1시 이후". 영업일은 주말과 KRX 휴장일(아래 "한국 휴장일")을 뺀 날 |

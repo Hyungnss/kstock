@@ -2,7 +2,9 @@
 
 - 이용 조건: 금지 문구 없음, 출처(U.S. Department of the Treasury) 표시, 하루 한 번 (docs/data-sources.md 2장).
 - 날짜 D 값은 D 미 동부 18:00 에 공개된다고 본다(재무부 안내 "usually available ... by 6:00 PM Eastern Time
-  each trading day, but may be delayed"). 늦어질 수 있어 T 에는 D-1 값만 쓴다(docs/availability.md).
+  each trading day, but may be delayed"). 늦어질 수 있어 T 에는 D-1 값만 쓴다(docs/availability.md):
+  available_at = max(D 18:00 ET, D 다음 한국 날짜의 T 직후, 항목의 <updated>). 늘 늦은 쪽을 쓴다.
+- 받는 쪽에서 오래된(캐시된) 사본을 받을 수 있다. freshness() 로 표시하고, 휴장으로 넘기지 않는다.
 - 채권시장 휴장일(재향군인의 날 등)은 NYSE 와 달라 값이 없다.
 """
 
@@ -17,6 +19,7 @@ from kstock.availability import KST
 
 ET_ZONE = ZoneInfo("America/New_York")
 RELEASE_TIME = datetime.time(18, 0)
+AFTER_T = datetime.time(7, 41)  # T(07:40 KST, 계획서 4-1) 직후. usable_at 은 available_at <= T 만 통과시킨다
 URL = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
        "?data=daily_treasury_yield_curve&field_tdr_date_value_month={month}")
 SOURCE = "treasury_par"
@@ -35,9 +38,30 @@ class TreasuryError(Exception):
     pass
 
 
-def available_at(day):
-    """날짜 D 값 공개 시각 = D 미 동부 18:00 을 KST 로 바꾼 값 (서머타임은 zoneinfo 가 처리)."""
-    return datetime.datetime.combine(day, RELEASE_TIME, tzinfo=ET_ZONE).astimezone(KST)
+def available_at(day, source_updated_at=None):
+    """미국 날짜 D 값을 쓸 수 있는 시각(KST). 아래 중 가장 늦은 시각이다.
+
+    - D 미 동부 18:00 (서머타임은 zoneinfo 가 처리): 여름 D+1 07:00, 겨울 D+1 08:00 KST
+    - D 다음 한국 날짜의 T 직후(07:41): 여름에도 X-1 값은 X 의 T 에 쓰지 못하게 한다
+    - source_updated_at: 항목의 <updated>(마지막으로 고친 시각). 첫 공개보다 같거나 늦으니 안전한 쪽이다
+    """
+    release = datetime.datetime.combine(day, RELEASE_TIME, tzinfo=ET_ZONE).astimezone(KST)
+    after_t = datetime.datetime.combine(day + datetime.timedelta(days=1), AFTER_T, tzinfo=KST)
+    times = [release, after_t] + ([source_updated_at.astimezone(KST)] if source_updated_at else [])
+    return max(times)
+
+
+def freshness(rows, now):
+    """받은 자료가 오래된 사본인지. 마지막 날짜가 now 에 이미 공개됐어야 할 마지막 평일보다 이르면 stale.
+
+    채권시장 달력이 아직 없어 평일 기준이다. 채권시장 휴장일 다음에도 stale 로 나올 수 있지만, 휴장으로 넘기지 않고
+    "오래된 사본"으로 남긴다(틀려도 수집을 다시 보게 되는 쪽).
+    """
+    expected = now.astimezone(ET_ZONE).date()
+    while expected.weekday() >= 5 or datetime.datetime.combine(expected, RELEASE_TIME, tzinfo=ET_ZONE) > now:
+        expected -= datetime.timedelta(days=1)
+    last = max((r["base_date"] for r in rows), default=None)
+    return {"last_date": last, "expected_date": expected, "stale": last is None or last < expected}
 
 
 def parse_xml(text):
@@ -47,8 +71,12 @@ def parse_xml(text):
     except ET.ParseError:
         raise TreasuryError("재무부 XML 을 해석하지 못했습니다.") from None
     rows = []
-    for props in root.iterfind("a:entry/a:content/m:properties", _NS):
+    for entry in root.iterfind("a:entry", _NS):
+        props = entry.find("a:content/m:properties", _NS)
+        if props is None:
+            continue
         raw_date = props.findtext("d:NEW_DATE", namespaces=_NS)
+        updated = _updated_at(entry)
         try:
             day = datetime.date.fromisoformat(raw_date[:10])
         except (TypeError, ValueError):
@@ -61,9 +89,20 @@ def parse_xml(text):
                 rate = float(value)
             except ValueError:
                 raise TreasuryError(f"{day} {field} 값을 읽지 못했습니다: {value!r}") from None
-            rows.append({"code": code, "base_date": day, "open": None, "high": None, "low": None,
-                         "close": rate, "volume": None, "available_at": available_at(day)})
+            rows.append({"code": code, "base_date": day, "open": None, "high": None, "low": None, "close": rate,
+                         "volume": None, "source_updated_at": updated, "available_at": available_at(day, updated)})
     return sorted(rows, key=lambda r: (r["base_date"], list(MATURITIES.values()).index(r["code"])))
+
+
+def _updated_at(entry):
+    """<entry><updated>(UTC, 마지막으로 고친 시각). 없으면 None."""
+    text = (entry.findtext("a:updated", namespaces=_NS) or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise TreasuryError(f"<updated> 를 읽지 못했습니다: {text!r}") from None
 
 
 def _urlopen(url, timeout):
