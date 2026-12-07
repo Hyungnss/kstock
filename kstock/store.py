@@ -2,6 +2,10 @@
 
 - raw_prices: (source, code, date) 하나에 처음 받은 값 한 줄. 다시 받아도 덮어쓰지 않는다(원자료 보존).
 - revisions: 같은 키를 다시 받았는데 값이 마지막으로 알던 값과 다를 때만 새 값을 남긴다.
+  비교는 값(open, high, low, close, volume)만 한다. 값은 같고 available_at 만 다르면(휴장일 목록을 고친 뒤 등)
+  unchanged 로 넘기고 남기지 않는다.
+- revision 값을 쓸 때 공개 시각은 max(available_at, fetched_at) 이다. 고쳐진 값은 받기(fetched_at) 전에는 알 수 없었다.
+  revisions 의 available_at 은 규칙상 공개 시각일 뿐이라, 그대로 쓰면 미래 정보가 섞인다.
 - 날짜·시각은 ISO 글자로 둔다. fetched_at 은 UTC, available_at 은 KST.
 - 종목과 지수는 같은 표에 넣고 source 로 나눈다(datagokr_stock, datagokr_index).
 """
