@@ -49,5 +49,9 @@ def test_paired_comparison_only_common_days():
     assert evaluate.paired_comparison(A, B, OUT, block=2, n_boot=200)["verdict"] == "A 가 나음"
     sure = evaluate.paired_comparison({d: 1.0 for d in range(20)}, {d: 0.5 for d in range(20)}, {d: 1 for d in range(20)})
     assert sure["verdict"] == "A 가 나음" and sure["ci_high"] == pytest.approx(-0.25)
+    with_pending = evaluate.paired_comparison({**A, 6: 0.5}, B, OUT, block=1)  # 6 은 정답 없음(대기)
+    assert (with_pending["n"], with_pending["excluded"], with_pending["flat"], with_pending["no_outcome"]) == (3, 1, 1, 1)
+    with pytest.raises(ValueError, match="둘 다 예측한 날이 없습니다"):
+        evaluate.paired_comparison({1: 0.5}, {2: 0.5}, OUT)
     miss = evaluate.paired_comparison(A, B, OUT, loss="miss", block=3)
     assert miss["mean_diff"] == pytest.approx((0 - 0 + 0 - 1 + 1 - 1) / 3)  # 1: 둘 다 맞음, 2: B 틀림, 3: 둘 다 틀림

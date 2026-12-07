@@ -33,7 +33,12 @@ def monthly_splits(dates, min_train=20, embargo=1):
 
 
 class AlwaysUp:
-    """기준 A: 늘 "오른다". 확률은 학습 구간에서 오른 날의 비율(보합 뺌)."""
+    """기준 A: 늘 "오른다" (계획서 5-1).
+
+    - Brier 용 확률(predict): 학습 구간에서 오른 날의 비율(보합 뺌). 0.5 보다 낮을 수도 있다.
+    - 방향 적중률(predict_direction): 확률과 상관없이 늘 "오름"(1.0)으로 판단한다. 그래서 기준 A 의 적중률은
+      평가 구간의 오른 날 비율이다. 적중률·miss 비교에는 predict 대신 이 값을 쓴다.
+    """
 
     name = "기준 A"
 
@@ -46,6 +51,9 @@ class AlwaysUp:
 
     def predict(self, dates):
         return {d: self.prob for d in dates}
+
+    def predict_direction(self, dates):
+        return {d: 1.0 for d in dates}
 
 
 def walk_forward(dates, outcomes, make_model, **split_kwargs):

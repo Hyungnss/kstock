@@ -65,13 +65,21 @@ def block_bootstrap_ci(values, block=10, n_boot=2000, seed=0, level=0.95):
 
 
 def paired_comparison(probs_a, probs_b, outcomes, loss="brier", block=10, n_boot=2000, seed=0, level=0.95):
-    """두 방법을 같은 날끼리 비교한다. 결과 dict: n, 뺀 날 수(excluded, flat), 평균 차이, 신뢰구간, 판정."""
+    """두 방법을 같은 날끼리 비교한다. 결과 dict: n, 평균 차이, 신뢰구간, 판정과 뺀 날 수.
+
+    뺀 날 수는 둘 중 하나라도 예측한 날을 모두 설명한다: excluded(한쪽만 예측), flat(보합),
+    no_outcome(정답이 아직 없음: 라벨 대기·없음·확인 필요).
+    """
+    predicted = set(probs_a) | set(probs_b)
     days = [d for d in sorted(set(probs_a) & set(probs_b)) if d in outcomes and outcomes[d] is not None]
-    either = {d for d in set(probs_a) | set(probs_b) if d in outcomes and outcomes[d] is not None}
-    flat = sum(1 for d in set(probs_a) | set(probs_b) if d in outcomes and outcomes[d] is None)
+    either = {d for d in predicted if d in outcomes and outcomes[d] is not None}
+    flat = sum(1 for d in predicted if d in outcomes and outcomes[d] is None)
+    if not days:
+        raise ValueError("둘 다 예측한 날이 없습니다.")
     fn = LOSSES[loss]
     diffs = [fn(probs_a[d], outcomes[d]) - fn(probs_b[d], outcomes[d]) for d in days]
     lo, hi = block_bootstrap_ci(diffs, block, n_boot, seed, level)
     verdict = "차이 없음" if lo <= 0 <= hi else ("A 가 나음" if hi < 0 else "B 가 나음")
-    return {"n": len(days), "excluded": len(either) - len(days), "flat": flat, "mean_diff": fmean(diffs),
+    return {"n": len(days), "excluded": len(either) - len(days), "flat": flat,
+            "no_outcome": sum(1 for d in predicted if d not in outcomes), "mean_diff": fmean(diffs),
             "ci_low": lo, "ci_high": hi, "verdict": verdict}
