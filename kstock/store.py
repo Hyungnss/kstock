@@ -1,0 +1,87 @@
+"""받은 원자료를 SQLite 에 저장한다. 표준 라이브러리(sqlite3)만 쓴다.
+
+- raw_prices: (source, code, date) 하나에 처음 받은 값 한 줄. 다시 받아도 덮어쓰지 않는다(원자료 보존).
+- revisions: 같은 키를 다시 받았는데 값이 마지막으로 알던 값과 다를 때만 새 값을 남긴다.
+- 날짜·시각은 ISO 글자로 둔다. fetched_at 은 UTC, available_at 은 KST.
+- 종목과 지수는 같은 표에 넣고 source 로 나눈다(datagokr_stock, datagokr_index).
+"""
+
+import datetime
+import sqlite3
+from pathlib import Path
+
+from kstock.availability import KST
+
+VALUE_COLUMNS = ("open", "high", "low", "close", "volume")
+_COLUMNS = ("source", "code", "date", *VALUE_COLUMNS, "fetched_at", "available_at")
+_INSERT = f"INSERT INTO {{table}} ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS raw_prices (
+    source TEXT NOT NULL, code TEXT NOT NULL, date TEXT NOT NULL,
+    open REAL, high REAL, low REAL, close REAL, volume REAL,
+    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL,
+    PRIMARY KEY (source, code, date)
+);
+CREATE TABLE IF NOT EXISTS revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL, code TEXT NOT NULL, date TEXT NOT NULL,
+    open REAL, high REAL, low REAL, close REAL, volume REAL,
+    fetched_at TEXT NOT NULL, available_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS revisions_key ON revisions (source, code, date);
+"""
+
+
+def connect(path):
+    """DB 를 열고 표가 없으면 만든다. path 의 폴더가 없으면 만든다."""
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def _iso_utc(t):
+    if t.tzinfo is None:
+        raise ValueError("fetched_at 에는 시간대가 있어야 합니다.")
+    return t.astimezone(datetime.timezone.utc).isoformat()
+
+
+def _plain(value):
+    """numpy 숫자를 파이썬 숫자로 바꾼다(sqlite3 가 받도록)."""
+    return value.item() if hasattr(value, "item") else value
+
+
+def save_prices(conn, source, rows, fetched_at):
+    """rows(code, base_date, open..volume, available_at 을 가진 dict 목록)를 저장한다.
+
+    돌려주는 값: {"inserted": 새 키 수, "unchanged": 같은 값 수, "revised": revisions 에 남긴 수}
+    """
+    fetched = _iso_utc(fetched_at)
+    counts = {"inserted": 0, "unchanged": 0, "revised": 0}
+    with conn:
+        for row in rows:
+            available_at = row["available_at"]
+            if available_at.tzinfo is None:
+                raise ValueError("available_at 에는 시간대가 있어야 합니다.")
+            record = (source, str(row["code"]), row["base_date"].isoformat(),
+                      *(_plain(row[c]) for c in VALUE_COLUMNS), fetched, available_at.astimezone(KST).isoformat())
+            known = _latest_values(conn, record[:3])
+            if known is None:
+                conn.execute(_INSERT.format(table="raw_prices"), record)
+                counts["inserted"] += 1
+            elif known == record[3:8]:
+                counts["unchanged"] += 1
+            else:
+                conn.execute(_INSERT.format(table="revisions"), record)
+                counts["revised"] += 1
+    return counts
+
+
+def _latest_values(conn, key):
+    """키의 마지막으로 알던 값(최근 revision, 없으면 raw_prices). 키가 없으면 None."""
+    cols = ", ".join(VALUE_COLUMNS)
+    found = conn.execute(f"SELECT {cols} FROM revisions WHERE source=? AND code=? AND date=? ORDER BY id DESC LIMIT 1",
+                         key).fetchone()
+    return found or conn.execute(f"SELECT {cols} FROM raw_prices WHERE source=? AND code=? AND date=?", key).fetchone()
