@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kstock.availability import KST, datagokr_available_at, next_business_day, usable_at
+from kstock.availability import KRX_HOLIDAYS, KST, datagokr_available_at, next_business_day, usable_at
 from kstock.sources import datagokr
 
 FIXTURES = Path(__file__).parent / "fixtures" / "datagokr"
@@ -62,6 +62,31 @@ def test_next_business_day_skips_weekend():
     assert next_business_day(datetime.date(2026, 12, 4)) == datetime.date(2026, 12, 7)  # 금 → 월
     assert next_business_day(datetime.date(2026, 12, 5)) == datetime.date(2026, 12, 7)  # 토 → 월
     assert next_business_day(datetime.date(2026, 12, 7)) == datetime.date(2026, 12, 8)  # 월 → 화
+
+
+@pytest.mark.parametrize(
+    "day, expected",
+    [
+        (datetime.date(2026, 12, 24), datetime.date(2026, 12, 28)),  # 목 → 성탄절(금)·주말 → 월
+        (datetime.date(2026, 2, 13), datetime.date(2026, 2, 19)),  # 금 → 주말·설 연휴(2/16~18) → 목
+        (datetime.date(2025, 10, 2), datetime.date(2025, 10, 10)),  # 목 → 개천절·추석·대체·한글날 → 금
+        (datetime.date(2025, 12, 30), datetime.date(2026, 1, 2)),  # 화 → 연말 휴장(12/31)·신정 → 금
+    ],
+)
+def test_next_business_day_skips_krx_holidays(day, expected):
+    assert next_business_day(day) == expected
+
+
+def test_holiday_available_at_is_not_early():
+    assert datagokr_available_at(datetime.date(2026, 12, 24)) == datetime.datetime(2026, 12, 28, 13, 0, tzinfo=KST)
+
+
+def test_year_without_holiday_list_raises():
+    year = max(KRX_HOLIDAYS) + 1
+    with pytest.raises(ValueError, match="휴장일 목록이 없습니다"):
+        next_business_day(datetime.date(year, 3, 2))
+    with pytest.raises(ValueError, match="휴장일 목록이 없습니다"):
+        next_business_day(datetime.date(year - 1, 12, 30))  # 다음 영업일 찾다가 목록 없는 해로 넘어감
 
 
 def test_usable_at_blocks_values_after_t():
