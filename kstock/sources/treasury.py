@@ -3,7 +3,9 @@
 - 이용 조건: 금지 문구 없음, 출처(U.S. Department of the Treasury) 표시, 하루 한 번 (docs/data-sources.md 2장).
 - 날짜 D 값은 D 미 동부 18:00 에 공개된다고 본다(재무부 안내 "usually available ... by 6:00 PM Eastern Time
   each trading day, but may be delayed"). 늦어질 수 있어 T 에는 D-1 값만 쓴다(docs/availability.md):
-  available_at = max(D 18:00 ET, D 다음 한국 날짜의 T 직후, 항목의 <updated>). 늘 늦은 쪽을 쓴다.
+  available_at = max(D 18:00 ET, D 다음 한국 날짜의 T 직후). 규칙만으로 정한다.
+- 항목의 <updated> 는 source_updated_at 으로 남기기만 한다(늦게 올라온 날을 찾는 감시용). 과거 항목 전체가
+  다시 만든 시각(예: 2026-11-24)으로 찍혀 있어 첫 공개 시각으로 쓸 수 없다.
 - 받는 쪽에서 오래된(캐시된) 사본을 받을 수 있다. freshness() 로 표시하고, 휴장으로 넘기지 않는다.
 - 채권시장 휴장일(재향군인의 날 등)은 NYSE 와 달라 값이 없다.
 """
@@ -38,17 +40,15 @@ class TreasuryError(Exception):
     pass
 
 
-def available_at(day, source_updated_at=None):
-    """미국 날짜 D 값을 쓸 수 있는 시각(KST). 아래 중 가장 늦은 시각이다.
+def available_at(day):
+    """미국 날짜 D 값을 쓸 수 있는 시각(KST). 아래 둘 중 늦은 시각이다.
 
     - D 미 동부 18:00 (서머타임은 zoneinfo 가 처리): 여름 D+1 07:00, 겨울 D+1 08:00 KST
     - D 다음 한국 날짜의 T 직후(07:41): 여름에도 X-1 값은 X 의 T 에 쓰지 못하게 한다
-    - source_updated_at: 항목의 <updated>(마지막으로 고친 시각). 첫 공개보다 같거나 늦으니 안전한 쪽이다
     """
     release = datetime.datetime.combine(day, RELEASE_TIME, tzinfo=ET_ZONE).astimezone(KST)
     after_t = datetime.datetime.combine(day + datetime.timedelta(days=1), AFTER_T, tzinfo=KST)
-    times = [release, after_t] + ([source_updated_at.astimezone(KST)] if source_updated_at else [])
-    return max(times)
+    return max(release, after_t)
 
 
 def freshness(rows, now):
@@ -90,12 +90,12 @@ def parse_xml(text):
             except ValueError:
                 raise TreasuryError(f"{day} {field} 값을 읽지 못했습니다: {value!r}") from None
             rows.append({"code": code, "base_date": day, "open": None, "high": None, "low": None, "close": rate,
-                         "volume": None, "source_updated_at": updated, "available_at": available_at(day, updated)})
+                         "volume": None, "source_updated_at": updated, "available_at": available_at(day)})
     return sorted(rows, key=lambda r: (r["base_date"], list(MATURITIES.values()).index(r["code"])))
 
 
 def _updated_at(entry):
-    """<entry><updated>(UTC, 마지막으로 고친 시각). 없으면 None."""
+    """<entry><updated>(UTC, 마지막으로 고친 시각). 없으면 None. 감시용으로만 남긴다."""
     text = (entry.findtext("a:updated", namespaces=_NS) or "").strip()
     if not text:
         return None
