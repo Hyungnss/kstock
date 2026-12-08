@@ -9,6 +9,8 @@
   그보다 크게 벌어졌다면 기준가가 조정된 날(액면분할·무상증자 권리락 등)이다(계획서 3장 "분할·배당락일 표시"의
   최소 장치). 작은 권리락·현금 배당락은 못 잡는다. 지수에는 적용하지 않는다.
 - raw_prices 의 처음 받은 값만 쓴다. revisions 는 쓰지 않는다.
+- 채점 쪽과의 약속: 라벨을 outcomes({날짜: 1 오름 / 0 내림 / None})로 넘길 때 보합은 값 None(뺀 날로 셈)으로,
+  대기·없음·확인 필요인 날은 키를 아예 뺀다(정답이 없는 날로 셈).
 """
 
 import datetime
@@ -17,7 +19,7 @@ from dataclasses import dataclass
 from kstock.availability import datagokr_available_at, is_business_day
 
 FLAT_THRESHOLD = 0.0  # 보합 기준: |갭률| 이 이 값 이하. 계획서 2장 "시가 = 전날 종가"
-PRICE_LIMIT = 0.30  # 유가증권·코스닥 가격제한폭(기준가 대비 ±30%)
+PRICE_LIMIT_TENTHS = 3  # 유가증권·코스닥 가격제한폭(기준가 대비 ±30%) = 10분의 3. 비교는 정수로 한다
 LIMIT_CHECKED_SOURCES = frozenset({"datagokr_stock"})  # 종목만. 지수는 분할이 없다
 UP, DOWN, FLAT = "오름", "내림", "보합"
 READY, PENDING, MISSING, CHECK = "완료", "대기", "없음", "확인 필요"
@@ -75,7 +77,8 @@ def make_label(conn, source, code, x, now, expected_available_at=datagokr_availa
         return Label(x, code, MISSING)  # 거래정지 등으로 값이 0·빈 값
     gap = open_ / prev_close - 1
     values = (open_, close, prev_close, gap, close / prev_close - 1)
-    if source in LIMIT_CHECKED_SOURCES and abs(gap) > PRICE_LIMIT:
+    # 갭률(부동소수)과 0.30 을 견주면 정확히 상·하한가인 시가(10000 -> 13000)도 넘은 것으로 나온다.
+    if source in LIMIT_CHECKED_SOURCES and abs(open_ - prev_close) * 10 > prev_close * PRICE_LIMIT_TENTHS:
         return Label(x, code, CHECK, None, *values)  # 값은 남기고 방향은 비움(채점에서 뺌)
     return Label(x, code, READY, direction(gap), *values)
 

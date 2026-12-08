@@ -68,6 +68,15 @@ def test_gap_beyond_price_limit_needs_check(conn):
     assert labels.make_label(conn, "datagokr_index", "000660", D(2026, 9, 28), LATE).direction == "내림"
 
 
+@pytest.mark.parametrize("code,open_,expected", [("000001", 13000, "오름"), ("000002", 7000, "내림")])
+def test_exact_price_limit_is_ready(conn, code, open_, expected):
+    rows = [{"code": code, "base_date": d, "open": o, "high": o, "low": o, "close": o, "volume": 1,
+             "available_at": datagokr_available_at(d)} for d, o in [(D(2026, 9, 23), 10000), (D(2026, 9, 28), open_)]]
+    store.save_prices(conn, SRC, rows, LATE)  # 상·하한가 시가: 13000/10000 - 1 은 부동소수로 0.30 보다 큼
+    label = labels.make_label(conn, SRC, code, D(2026, 9, 28), LATE)
+    assert (label.status, label.direction) == ("완료", expected)
+
+
 def test_missing_and_bad_values(conn):
     assert labels.make_label(conn, SRC, "005930", D(2026, 9, 22), LATE).status == "없음"  # 전 거래일 9/21 없음
     assert labels.make_label(conn, SRC, "005930", D(2026, 10, 1), LATE).status == "없음"  # 시가 0
