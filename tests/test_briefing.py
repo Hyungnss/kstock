@@ -72,6 +72,27 @@ def test_not_run_and_failed_days_say_only_that():
         "*kstock 아침 브리핑* 2026-12-09(수) 예측 수집 실패: 모든 대상의 입력이 없음", DISCLAIMER]
 
 
+def test_price_lines():
+    pred = dict(PREDICTION, targets={
+        "005930": {"prob_up": {"기준 A": 0.61}, "prev_close": 71_000,
+                   "price": {"기준 A": {"gap": 0.0028, "low": -0.007, "high": 0.0127}}},
+        "000660": {"prob_up": {"기준 A": 0.61}, "prev_close": None,
+                   "price": {"기준 A": {"gap": 0.0012, "low": -0.008, "high": 0.011}}},
+        "코스피": {"prob_up": {"기준 A": 0.61}, "prev_close": 2_500.0,
+                "price": {"기준 A": {"gap": 0.001234, "low": -0.01, "high": 0.01}}}})
+    score = {"x": "2026-12-08", "status": "채점", "targets": {"005930": {
+        "label_status": "완료", "direction": "오름",
+        "predictions": {"기준 A": {"prob_up": 0.6, "called": "오름", "hit": True, "brier": 0.16}},
+        "price": {"기준 A": {"abs_err_pct": 0.4862, "in_interval": False}}}}}
+    summary = {"기준 A": {"days": 38, "n": 150, "mae": 0.6234, "base_mae": 0.8011, "coverage": 0.78}}
+    text = build_briefing("2026-12-09", pred, score, CUMULATIVE, CALIBRATION, price_summary=summary).splitlines()
+    assert "• 005930 예측가 (기준 A): 시가 71,200원, 80% 확률로 70,500~71,900원" in text
+    assert "• 000660 예측가 (기준 A): 시가 = 전날 종가 +0.12% (80% 확률로 -0.80%~+1.10%)" in text  # 전날 종가 모름
+    assert "• 코스피 예측가 (기준 A): 시가 2,503.09, 80% 확률로 2,475.00~2,525.00" in text
+    assert "예측가 지금까지 (기준 A): MAE 0.62% (갭 0: 0.80%), 80% 구간 적중 78%, 38/120 거래일 → 판단 보류" in text
+    assert "• 005930: 오름 → 기준 A 적중 (Brier 0.160), 기준 A 예측가 오차 0.49% (구간 밖)" in text
+
+
 def test_yesterday_not_run():
     text = build_briefing("2026-12-09", PREDICTION, {"x": "2026-12-08", "status": "미실행",
                                                       "reason": "예측 기록 없음(실행되지 않음)"}, CUMULATIVE)
