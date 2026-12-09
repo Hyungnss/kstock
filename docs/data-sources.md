@@ -2,7 +2,7 @@
 
 계획서 3장 표를 바탕으로 출처별 항목과 코드 표기, 약관 확인 상태를 적는다.
 
-- 코드 표기는 출처마다 다르다. "확인함(2026-12-03)"은 이 PC에서 최근 10일 일봉을 실제로 받아 본 것이다. GitHub Actions에서 되는지는 `scripts/probe_sources.py`(PR 2)로 따로 확인한다.
+- 코드 표기는 출처마다 다르다. "확인함(2026-12-03)"은 이 PC에서 최근 10일 일봉을 실제로 받아 본 것이다. GitHub Actions에서 되는지는 `scripts/probe_sources.py`(PR 2)로 따로 확인했다(3장). 이 스크립트와 `Probe data sources` 워크플로는 세 출처를 쓰지 않기로 하면서 지웠다(drop-unused-deps). 코드는 커밋 056b6af 에서 볼 수 있다.
 - **약관 칸은 `plans/kstock-약관검토.md` 1·2·3차(2026-12-03) 결과다.** 판정은 금지 / 조건부 / 허용 / 확인 못 함으로 적는다. 스크래핑이나 자동 수집을 금지하는 곳은 쓰지 않는다(계획서 3장, 3-1).
 - **1장 코드 표의 yfinance·FinanceDataReader·pykrx·FRED 코드는 약관 검토 결과 쓰지 않는다.** 0단계 시험 기록으로만 남긴다. 실제로 쓰는 출처는 3장 "결정"을 따른다.
 - 수정주가 여부: 한국 주가는 **원주가**로 저장한다(계획서 3장). 금융위원회 API 값이 원주가인지는 액면분할일 값으로 1단계에서 확인한다. 해외 시세의 수정 여부는 출처를 정한 뒤 하나로 정해 여기에 적는다.
@@ -59,7 +59,7 @@
 
 ## 3. GitHub Actions 시험 결과
 
-`scripts/probe_sources.py` 를 `Probe data sources` 워크플로(수동 실행)로 GitHub Actions 서버(ubuntu-latest, Python 3.11)에서 돌린 결과다.
+`scripts/probe_sources.py`(지금은 지움, 커밋 056b6af) 를 `Probe data sources` 워크플로(수동 실행)로 GitHub Actions 서버(ubuntu-latest, Python 3.11)에서 돌린 결과다.
 
 - 실행: 2026-12-03 16:40 KST 무렵 (run 47059873422, 커밋 056b6af)
 - 기간: 2026-11-03 ~ 2026-12-03 중 최근 10 거래일
