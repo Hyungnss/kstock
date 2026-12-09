@@ -66,7 +66,7 @@ def test_pending_then_scored_without_touching_prediction(tmp_path, capsys):
     original = pred.read_bytes()
     assert run(tmp_path, BEFORE) == 0 and not score.exists()  # 대기 → 다음에 다시 봄
     assert run(tmp_path, AFTER) == 0
-    assert capsys.readouterr().out.splitlines() == ["채점 0, 대기 1, 이미 있음 0, 기록 없어 미실행 0", "채점 1, 대기 0, 이미 있음 0, 기록 없어 미실행 1"]  # 12-10
+    assert capsys.readouterr().out.splitlines() == ["채점 0, 대기 1, 이미 있음 0, 기록 없어 미실행 0", "채점 1, 대기 0, 이미 있음 0, 기록 없어 미실행 0"]  # 12-10 은 오늘
     s = json.loads(score.read_text(encoding="utf-8"))
     assert s["status"] == "채점" and s["prediction_file"] == "predictions/2026/2026-12-09.json"
     t = s["targets"]
@@ -121,13 +121,25 @@ def test_cumulative_holds_judgement_before_120_days(tmp_path):
 
 def test_days_without_prediction_are_filled_as_not_run(tmp_path):
     pred, _ = setup(tmp_path)  # 12-09 기록만 있음
-    # 12-10(목) 08:50 전: 채울 날 없음. 12-14(월) 09:00: 12-10, 12-11, 12-14 가 빠짐(12-12·13 은 주말)
-    assert sp.missing_days(tmp_path / "rec", datetime.datetime(2026, 12, 10, 8, 49, tzinfo=KST)) == []
+    # 12-10(목) 23:59 에도 12-10 은 오늘이라 채우지 않음. 12-14(월): 어제까지 빠진 12-10, 12-11(12-12·13 은 주말)
+    assert sp.missing_days(tmp_path / "rec", datetime.datetime(2026, 12, 10, 23, 59, tzinfo=KST)) == []
     assert run(tmp_path, "2026-12-14T09:00+09:00") == 0
     scores = tmp_path / "rec" / "scores" / "2026"
-    assert sorted(p.name for p in scores.glob("*.json")) == ["2026-12-09.json", "2026-12-10.json", "2026-12-11.json", "2026-12-14.json"]
+    assert sorted(p.name for p in scores.glob("*.json")) == ["2026-12-09.json", "2026-12-10.json", "2026-12-11.json"]
     s = json.loads((scores / "2026-12-11.json").read_text(encoding="utf-8"))
     assert s["status"] == "미실행" and s["prediction_file"] is None
     assert sorted(p.name for p in pred.parent.glob("*.json")) == ["2026-12-09.json"]  # 예측 기록은 만들지 않음
     assert run(tmp_path, "2026-12-14T09:30+09:00") == 0  # 다시 돌려도 덮어쓰지 않음
     assert json.loads((scores / "2026-12-11.json").read_text(encoding="utf-8")) == s
+
+
+def test_start_option_fills_from_given_day(tmp_path):
+    setup(tmp_path)  # 12-09 기록만 있음
+    now = datetime.datetime(2026, 12, 10, 9, 0, tzinfo=KST)
+    assert sp.missing_days(tmp_path / "rec", now, datetime.date(2026, 12, 7)) == [
+        datetime.date(2026, 12, 7), datetime.date(2026, 12, 8)]
+    assert sp.missing_days(tmp_path / "empty", now) == []  # 기록도 --start 도 없으면 채우지 않음
+    assert sp.main(["--db", str(tmp_path / "k.sqlite"), "--records", str(tmp_path / "rec"),
+                    "--now", "2026-12-10T09:00+09:00", "--start", "2026-12-07"]) == 0
+    assert sorted(p.name for p in (tmp_path / "rec" / "scores" / "2026").glob("*.json")) == [
+        "2026-12-07.json", "2026-12-08.json"]  # 12-09 는 아직 대기

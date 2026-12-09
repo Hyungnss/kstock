@@ -1,6 +1,6 @@
 """2단계 채점: predictions/ 의 예측 기록마다 정답 라벨이 나오면 scores/YYYY/X.json 새 파일로 채점 결과를 남긴다.
 
-    python scripts/score_predictions.py --db records/data/kstock.sqlite --records records [--now ISO]
+    python scripts/score_predictions.py --db records/data/kstock.sqlite --records records [--now ISO] [--start X]
 
 - 예측 기록(predictions/YYYY/X.json, predict_today.py 형식)은 읽기만 한다. 절대 고치지 않는다.
 - 채점 파일이 이미 있으면 건너뛴다(덮어쓰지 않음). 새 파일은 open(..., "x") 로만 만든다.
@@ -10,7 +10,9 @@
   - '확인 필요'·'없음'이면 그 이유를 적는다. 예측이 없던 대상(error)도 이유를 적는다.
   - 예측 기록이 '미실행'이면 채점 없이 '미실행'으로 남긴다.
   - 예측 기록이 아예 없는 거래일(PC 가 꺼져 실행되지 않은 날 등)도 '미실행' 채점 파일로 채운다(계획서 6장 2단계).
-    범위는 가장 이른 예측 기록의 X 부터, now 에 이미 08:50 KST 가 지난 마지막 거래일까지. 예측 기록은 만들지 않는다.
+    범위는 --start(기본: 가장 이른 예측 기록의 X)부터 **어제(now 의 KST 날짜 전날)까지**다. 오늘은 채우지 않는다.
+    예측 기록은 X 의 09:00 KST 전에 남긴다(계획서 4-6. 08:50 까지 시작하지 못하면 predict_today 가 '미실행'을
+    쓴다). 그래서 어제까지 기록이 없으면 실행되지 않은 날이다. 예측 기록은 만들지 않는다.
 - 방향 판단: 기록에 direction 이 있으면 그것, 없으면 예측기별 규칙(기준 A 는 늘 '오름', 계획서 5-1),
   그 밖에는 확률 0.5 이상을 '오름'으로 본다(kstock.evaluate 와 같음).
 - cumulative(): 지금까지의 누적 적중률·Brier (브리핑용). 채점한 거래일이 120일 전이면 '판단 보류'.
@@ -39,7 +41,6 @@ MIN_DAYS = 120  # 실전 기록 판단 최소 거래일
 REASONS = {labels.CHECK: "기준가가 조정된 날(액면분할·권리락 등)이라 방향을 확인해야 함",
            labels.MISSING: "정답 값이 없음(거래정지, 전날 값 없음 등)"}
 HELD, OK = "판단 보류", "판단 가능"
-DEADLINE_TIME = datetime.time(8, 50)  # 이때까지 시작하지 못하면 미실행 (predict_today 와 같음)
 
 
 def parse_args(argv):
@@ -48,6 +49,8 @@ def parse_args(argv):
     parser.add_argument("--records", type=Path, required=True, help="predictions/ 와 scores/ 가 있는 폴더")
     parser.add_argument("--now", type=datetime.datetime.fromisoformat, default=None,
                         help="라벨 시점 (시간대 포함 ISO, 기본: 지금 KST)")
+    parser.add_argument("--start", type=datetime.date.fromisoformat, default=None,
+                        help="'미실행' 채우기 시작일 YYYY-MM-DD (기본: 가장 이른 예측 기록의 X)")
     args = parser.parse_args(argv)
     if args.now is not None and args.now.tzinfo is None:
         parser.error("--now 에는 시간대가 있어야 합니다(예: 2026-12-10T14:00+09:00).")
@@ -113,26 +116,28 @@ def write_once(path, data):
         f.write("\n")
 
 
-def missing_days(records_dir, now):
-    """예측 기록이 없는 거래일. 가장 이른 기록의 X 부터 now 에 08:50 이 지난 마지막 거래일까지."""
+def missing_days(records_dir, now, start=None):
+    """예측 기록이 없는 거래일. start(기본: 가장 이른 기록의 X)부터 어제(now 의 KST 날짜 전날)까지."""
     have = {p.stem for p in (records_dir / "predictions").glob("*/*.json")}
-    if not have:
-        return []
-    day, days = datetime.date.fromisoformat(min(have)), []
-    while datetime.datetime.combine(day, DEADLINE_TIME, tzinfo=KST) < now:
+    if start is None:
+        if not have:
+            return []
+        start = datetime.date.fromisoformat(min(have))
+    day, days, today = start, [], now.astimezone(KST).date()
+    while day < today:
         if is_business_day(day) and day.isoformat() not in have:
             days.append(day)
         day += datetime.timedelta(days=1)
     return days
 
 
-def score_all(conn, records_dir, now):
+def score_all(conn, records_dir, now, start=None):
     """채점하지 않은 예측 기록을 채점하고, 기록이 없는 거래일은 '미실행'으로 채운다.
 
     돌려주는 값: {"written", "pending", "skipped", "not_run"} 개수.
     """
     counts = {"written": 0, "pending": 0, "skipped": 0, "not_run": 0}
-    for day in missing_days(records_dir, now):
+    for day in missing_days(records_dir, now, start):
         out = records_dir / "scores" / f"{day.year:04d}" / f"{day.isoformat()}.json"
         if out.exists():
             continue
@@ -194,7 +199,7 @@ def main(argv=None):
         print(f"DB 가 없습니다: {args.db}", file=sys.stderr)
         return 2
     with contextlib.closing(sqlite3.connect(f"{args.db.resolve().as_uri()}?mode=ro", uri=True)) as conn:  # 읽기만
-        counts = score_all(conn, args.records, now)
+        counts = score_all(conn, args.records, now, args.start)
     print(f"채점 {counts['written']}, 대기 {counts['pending']}, 이미 있음 {counts['skipped']}, "
           f"기록 없어 미실행 {counts['not_run']}")
     return 0
