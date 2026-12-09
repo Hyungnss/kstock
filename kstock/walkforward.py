@@ -4,6 +4,7 @@
 - 경계 직전 embargo 개 날짜는 학습에서 뺀다. 예측일 X 의 정답은 X 의 시가가 들어간 금융위원회 자료라
   X 다음 영업일 13:00 에 공개되므로, 그 달 첫 거래일 T(07:40)에는 지난달 마지막 거래일의 정답을 아직 모른다.
 - 결과 o 는 1(오름)·0(내림)·None(보합, 학습에서 뺌).
+- fit 에는 학습 날짜의 정답만 넘긴다(train_outcomes). 예측 달이나 그 뒤의 정답은 모델에 닿지 않는다.
 """
 
 from dataclasses import dataclass
@@ -56,9 +57,15 @@ class AlwaysUp:
         return {d: 1.0 for d in dates}
 
 
+def train_outcomes(train, outcomes):
+    """학습 날짜의 정답만 남긴 dict. fit 에는 이것만 넘긴다(시간 규칙을 코드로 강제)."""
+    return {d: outcomes[d] for d in train if d in outcomes}
+
+
 def walk_forward(dates, outcomes, make_model, **split_kwargs):
     """분할마다 새 모델을 학습 구간으로 맞추고 그 달을 예측한다. 돌려주는 값: {날짜: 오를 확률}."""
     predictions = {}
     for split in monthly_splits(dates, **split_kwargs):
-        predictions.update(make_model().fit(split.train, outcomes).predict(split.test))
+        model = make_model().fit(split.train, train_outcomes(split.train, outcomes))
+        predictions.update(model.predict(split.test))
     return predictions

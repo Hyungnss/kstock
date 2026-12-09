@@ -39,3 +39,36 @@ def test_baseline_a_uses_train_up_ratio():
     assert evaluate.hit_rate(low.predict(test_days), outcomes) == pytest.approx(1 / 3)  # 확률로 판단하면 "내림"
     with pytest.raises(ValueError, match="결과가 없습니다"):
         walkforward.AlwaysUp().fit([DATES[1]], outcomes)
+
+
+class Spy:
+    """fit 에 넘어온 학습 날짜·정답 날짜와, 이어서 predict 에 넘어온 예측 날짜를 모은다."""
+
+    seen = []
+    name = "spy"
+
+    def fit(self, train, outcomes):
+        self.fitted = (set(train), set(outcomes))
+        return self
+
+    def predict(self, dates):
+        Spy.seen.append((*self.fitted, set(dates)))
+        return {d: 0.5 for d in dates}
+
+
+def test_fit_gets_only_train_outcomes(monkeypatch):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import eval_report
+
+    dates = [datetime.date(2026, 9, 1) + datetime.timedelta(days=i) for i in range(90)]
+    outcomes = {d: i % 2 for i, d in enumerate(dates)}  # 모든 날에 정답이 있어도
+    Spy.seen = []
+    walkforward.walk_forward(dates, outcomes, Spy, min_train=20)
+    monkeypatch.setitem(eval_report.PREDICTORS, "spy", Spy)
+    eval_report.run_predictors(dates, outcomes, ["spy"], 20)  # predict 와 predict_direction 대신 predict 두 번
+    assert len(Spy.seen) >= 4  # 10·11월 분할 × 두 경로
+    for train, given, test in Spy.seen:
+        assert given <= train  # 학습 날짜의 정답만
+        assert max(given) < min(test)  # 예측 달과 그 뒤의 정답은 넘어가지 않음
