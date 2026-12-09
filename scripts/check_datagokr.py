@@ -100,7 +100,8 @@ def check_target(client, conn, target, begin, end):
             missing=[f for f in EXPECTED[kind] if any(f not in item for item in items)],
             mkp_blank_or_zero=sum(_blank_or_zero(i.get("mkp")) for i in items),
             clpr_blank_or_zero=sum(_blank_or_zero(i.get("clpr")) for i in items),
-            has_vs="vs" in fields, has_fltRt="fltRt" in fields, vs_checks=vs_checks(items))
+            has_vs="vs" in fields, has_fltRt="fltRt" in fields, vs_checks=vs_checks(items),
+            vs_zero=sum(_number(i.get("vs")) == 0 for i in items))
         dates = sorted(str(i.get("basDt", "")) for i in items)
         summary["dates"] = (dates[0], dates[-1]) if dates else None
         try:
@@ -160,7 +161,8 @@ def format_summary(s):
                   f"  필드: {', '.join(s['fields']) or '없음'}",
                   f"  빠진 필드: {', '.join(s['missing']) or '없음'}",
                   f"  mkp 0/빈 값 {s['mkp_blank_or_zero']}행, clpr 0/빈 값 {s['clpr_blank_or_zero']}행",
-                  f"  vs {'있음' if s['has_vs'] else '없음'}, fltRt {'있음' if s['has_fltRt'] else '없음'}",
+                  f"  vs {'있음' if s['has_vs'] else '없음'}, fltRt {'있음' if s['has_fltRt'] else '없음'}, "
+                  f"vs = 0 {s['vs_zero']}행",
                   "  vs 뜻: 종가-vs=전날 종가 {0[match]}/{0[total]}행, fltRt≈vs/(종가-vs)×100 {1[match]}/{1[total]}행"
                   .format(s["vs_checks"]["prev_close"], s["vs_checks"]["flt_rate"])]
     if "saved" in s:

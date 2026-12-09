@@ -16,7 +16,9 @@ DATAGOKR_RELEASE_TIME = datetime.time(13, 0)
 # 2027: KRX 공식 안내를 찾지 못해(2026-12-09) 관공서의 공휴일에 관한 규정(대체공휴일 포함)과 한국천문연구원
 # 2027 국경일·공휴일 표(https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027, "공식 발표 자료가 아님"),
 # 연말 휴장(12-31)으로 만들었다. 지정된 임시공휴일·선거일은 없다. **KRX 공식 안내가 나오면 다시 확인한다.**
-# 새로 공휴일이 된 노동절·제헌절의 대체공휴일(05-03, 07-19)은 확실하지 않아 UNCERTAIN_CLOSED 에 둔다.
+# 새로 공휴일이 된 노동절·제헌절의 대체공휴일(05-03, 07-19)은 확실하지 않아 UNCERTAIN_CLOSED 에 둔다. 두 날은
+# 2027 월력요항(우주항공청, 2026-06-29) 보도에도 대체공휴일로 나온다: 헤럴드경제 https://biz.heraldcorp.com/article/10791105,
+# 서울경제 영문 https://en.sedaily.com/news/2026/06/29/south-korea-to-have-119-holidays-in-2027-under-five-day
 KRX_HOLIDAYS = {
     2024: (
         "01-01", "02-09", "02-12", "03-01", "04-10", "05-01", "05-06", "05-15", "06-06", "08-15",
