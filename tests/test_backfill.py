@@ -93,9 +93,9 @@ def test_failed_target_still_commits_and_exits_1(repos, capsys):
 
 def test_years_without_holiday_list_stop_before_any_call(repos, capsys):
     calls = []
-    code, text = run(repos[1], capsys, lambda u, t: calls.append(u), begin="", end="",
+    code, text = run(repos[1], capsys, lambda u, t: calls.append(u), begin="2019-12-30", end="",
                      treasury=lambda u, t: calls.append(u))
-    assert code == 2 and calls == [] and "KRX 휴장일 목록이 없는 해가 있습니다: [2020, 2021, 2022, 2023]" in text
+    assert code == 2 and calls == [] and "KRX 휴장일 목록이 없는 해가 있습니다: [2019]" in text
 
 
 
@@ -110,3 +110,24 @@ def test_unexpected_error_keeps_type_only_and_commits(repos, capsys):
     assert "042700: 행 0" in text and "미 국채 금리: 행 28, inserted 28" in text  # 다음 대상으로 넘어감
     assert PRICES[0] not in text and "http" not in text
     assert run_git(origin, "rev-list", "--count", "main") == "1"  # 받은 만큼 커밋
+
+
+def test_daily_window_and_holiday_skip(repos, capsys, monkeypatch):
+    D = datetime.date
+    assert backfill.business_days_back(D(2026, 12, 4), 10) == D(2026, 11, 23)
+    assert backfill.business_days_back(D(2026, 10, 5), 1) == D(2026, 10, 2)  # 10-05 개천절 대체 휴장
+    origin, records = repos
+    client = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": KEY}, transport=kr_transport(["20261123", "20261120"]),
+                                     sleep=lambda s: None, now=lambda: NOW)
+    code = backfill.main(["--repo", str(records), "--last-business-days", "10", "--skip-holiday"], client=client,
+                         treasury_transport=treasury_transport, now=NOW, sleep=lambda s: None)
+    text = capsys.readouterr().out
+    assert code == 0 and "기간 2026-11-23 ~ 2026-12-04" in text and "코스피: 행 1, inserted 1" in text  # 11-20 은 창 밖
+
+    monkeypatch.delenv("DATA_GO_KR_KEY", raising=False)  # 휴장일에는 키도 git 도 쓰지 않음
+    holiday = datetime.datetime(2026, 12, 25, 14, 10, tzinfo=KST)
+    assert backfill.main(["--repo", str(records), "--last-business-days", "10", "--skip-holiday"], now=holiday) == 0
+    assert "KRX 휴장일이라 하지 않습니다" in capsys.readouterr().out
+    assert run_git(origin, "rev-list", "--count", "main") == "1"
+    with pytest.raises(SystemExit):
+        backfill.parse_args(["--repo", "r", "--last-business-days", "0"])
