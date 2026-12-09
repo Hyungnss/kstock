@@ -30,6 +30,14 @@ def test_stock_table_raw_prices():
     last = table.iloc[1]
     assert (last["code"], last["name"]) == ("005930", "가짜전자")
     assert (last["open"], last["high"], last["low"], last["close"], last["volume"]) == (1000, 1200, 900, 1100, 5000)
+    assert list(table["base_price"]) == [1000, 1000]  # 종가 - vs: 1000 - 0, 1100 - 100
+
+
+def test_base_price_missing_vs_is_nan():
+    row = {**items("stock.json")[0], "vs": ""}
+    assert datagokr.to_price_table([row], "stock")["base_price"].isna().all()
+    del row["vs"]
+    assert datagokr.to_price_table([row], "stock")["base_price"].isna().all()
 
 
 def test_index_table():

@@ -148,3 +148,17 @@ def test_daily_limit_checked_before_call():
     with pytest.raises(datagokr.DailyLimitError):
         c.index_prices("코스피", datetime.date(2026, 12, 4), datetime.date(2026, 12, 4))
     assert len(t.urls) == 1
+
+
+def test_gateway_fields_narrowed_and_key_words_dropped():
+    xml = ("<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR 87654</errMsg>"
+           "<returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR 87654</returnAuthMsg>"
+           "<returnReasonCode>30 x</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>")
+    assert datagokr.gateway_error(xml) == {"returnReasonCode": "30", "errMsg": "SERVICE ERROR",
+                                           "returnAuthMsg": "SERVICE_KEY_IS_NOT_REGISTERED_ERROR"}
+    assert datagokr.gateway_error("Forbidden: NO_OPENAPI_SERVICE_ERROR (12)") == {
+        "returnAuthMsg": "NO_OPENAPI_SERVICE_ERROR"}
+    plain = "ABCDEFGHIJKLMNOP"  # 영문만으로 된 키: 게이트웨이가 되돌려 줘도 그 낱말만 빠짐
+    c = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": plain}, transport=FakeTransport())
+    assert c._safe_gateway({"errMsg": "SERVICE ERROR ABCDEFGHIJ", "returnAuthMsg": "ABCDEFGHIJKL"}) == {
+        "errMsg": "SERVICE ERROR"}

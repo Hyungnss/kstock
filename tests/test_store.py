@@ -24,7 +24,7 @@ def test_insert_and_time_formats(tmp_path):
     conn = store.connect(tmp_path / "sub" / "k.sqlite")  # 없는 폴더도 만든다
     assert store.save_prices(conn, "datagokr_stock", [row()], FETCHED) == {"inserted": 1, "unchanged": 0, "revised": 0}
     assert all_rows(conn, "raw_prices") == [("datagokr_stock", "005930", "2026-12-04", 1000, 1200, 900, 1100, 5000,
-                                             "2026-12-06T23:00:00+00:00", "2026-12-07T13:00:00+09:00", None)]
+                                             "2026-12-06T23:00:00+00:00", "2026-12-07T13:00:00+09:00", None, None)]
 
 
 def test_same_key_never_overwritten_and_revisions_only_on_change(tmp_path):
@@ -80,10 +80,26 @@ def test_source_updated_at_saved_and_old_db_migrated(tmp_path):
     day = datetime.date(2026, 11, 10)
     counts = store.save_prices(conn, "treasury_par", [{**row(day=day), "source_updated_at": updated}], FETCHED)
     assert counts["inserted"] == 1
-    assert [r[-1] for r in all_rows(conn, "raw_prices")] == [None, "2026-11-24T08:56:12+00:00"]
+    assert [r[-2] for r in all_rows(conn, "raw_prices")] == [None, "2026-11-24T08:56:12+00:00"]
     later = {**row(day=day), "source_updated_at": updated + datetime.timedelta(days=1)}
     assert store.save_prices(conn, "treasury_par", [later], FETCHED)["unchanged"] == 1  # 값만 비교
     assert all_rows(conn, "revisions") == []
     with pytest.raises(ValueError, match="source_updated_at"):
         store.save_prices(conn, "treasury_par", [{**row(), "source_updated_at": datetime.datetime(2026, 11, 24)}],
                           FETCHED)
+
+
+def test_base_price_saved_not_compared_and_old_db_migrated(tmp_path):
+    db = tmp_path / "old.sqlite"
+    with sqlite3.connect(db) as old:
+        old.executescript(OLD_SCHEMA)
+    conn = store.connect(db)
+    assert all_rows(conn, "raw_prices")[0][-1] is None  # 예전 행은 NULL
+    day = datetime.date(2026, 12, 3)
+    store.save_prices(conn, "datagokr_stock", [{**row(day=day), "base_price": 1050}], FETCHED)
+    assert all_rows(conn, "raw_prices")[-1][-1] == 1050
+    again = store.save_prices(conn, "datagokr_stock", [{**row(day=day), "base_price": float("nan")}], FETCHED)
+    assert again["unchanged"] == 1 and all_rows(conn, "revisions") == []  # 값만 비교
+    store.save_prices(conn, "datagokr_stock", [{**row(day=datetime.date(2026, 12, 2)), "base_price": float("nan")}],
+                      FETCHED)
+    assert all_rows(conn, "raw_prices")[-1][-1] is None  # NaN 은 NULL

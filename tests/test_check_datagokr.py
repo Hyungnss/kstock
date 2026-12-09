@@ -15,6 +15,7 @@ from kstock.sources import datagokr  # noqa: E402
 
 KEY = "FAKE+KEY/abc=="
 TODAY = datetime.date(2026, 12, 8)  # 화요일. 최근 5 영업일 = 12/1 ~ 12/7
+NOW = datetime.datetime(2026, 12, 8, 9, 0, tzinfo=KST)  # 12/7 값은 12/8 13:00 공개 전 → 마지막 공개일 12/4
 PRICES = ("87654.3", "87655.1", "87601.9", "87700.2", "4321987")  # 출력에 나오면 안 되는 값
 
 
@@ -43,7 +44,7 @@ def run(responses, capsys):
 
     client = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": KEY}, transport=transport, sleep=lambda s: None,
                                      now=lambda: datetime.datetime(2026, 12, 8, 9, 0, tzinfo=KST))
-    code = check_datagokr.main([], client=client, today=TODAY)
+    code = check_datagokr.main([], client=client, now=NOW)
     out = capsys.readouterr()
     return code, out.out + out.err, urls
 
@@ -78,7 +79,8 @@ def test_summary_has_no_values_or_key(capsys):
     assert "vs 뜻: 종가-vs=전날 종가 0/1행" in text
     assert "빠진 필드: trqu" in text and "[000660] 결과 변환 실패" in text
     assert "[042700] 결과 00, 호출 1회\n  행 0개, 날짜 없음" in text
-    assert "지수 이름(2026-12-07, likeIdxNm 코스피·코스닥): 코스피, 코스피 200" in text
+    assert "지수 이름(2026-12-04 마지막 공개일, likeIdxNm 코스피·코스닥): 2개: 코스피, 코스피 200" in text
+    assert "basDt=20261204" in urls[5]
     assert "API 호출 합계 7회" in text and code == 1  # 000660 변환 실패
 
 
@@ -131,5 +133,15 @@ def test_unexpected_error_keeps_type_only(capsys):
 
 def test_missing_key(monkeypatch, capsys):
     monkeypatch.delenv("DATA_GO_KR_KEY", raising=False)
-    assert check_datagokr.main([], today=TODAY) == 2
+    assert check_datagokr.main([], now=NOW) == 2
     assert "DATA_GO_KR_KEY" in capsys.readouterr().err
+
+
+def test_last_published_day_and_names_capped():
+    assert check_datagokr.last_published_day(datetime.datetime(2026, 12, 8, 13, 0, tzinfo=KST)) == datetime.date(2026, 12, 7)
+    assert check_datagokr.last_published_day(datetime.datetime(2026, 12, 6, 9, 0, tzinfo=KST)) == datetime.date(2026, 12, 3)
+    many = [{"idxNm": f"코스피 {i:03d}"} for i in range(60)]
+    client = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": KEY}, transport=lambda url, timeout: page(many),
+                                     now=lambda: NOW)
+    text = check_datagokr.index_names(client, TODAY, words=("코스피",))
+    assert text.startswith("60개: 코스피 000, ") and text.endswith("코스피 049 외 10개")

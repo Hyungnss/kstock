@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kstock import store  # noqa: E402
-from kstock.availability import KST, is_business_day  # noqa: E402
+from kstock.availability import KST, datagokr_available_at, is_business_day  # noqa: E402
 from kstock.sources import datagokr  # noqa: E402
 
 EXPECTED = {  # to_price_table 이 읽는 필드
@@ -121,6 +121,17 @@ def check_target(client, conn, target, begin, end):
     return summary
 
 
+NAMES_SHOWN = 50
+
+
+def last_published_day(now):
+    """now 에 값이 이미 공개된(datagokr_available_at <= now) 가장 최근 영업일."""
+    day = now.date()
+    while not (is_business_day(day) and datagokr_available_at(day) <= now):
+        day -= datetime.timedelta(days=1)
+    return day
+
+
 def index_names(client, day, words=("코스피", "코스닥")):
     """day 하루치에서 이름에 words 가 든 지수 이름 목록(이름만, 값은 빼고). 2024-12-06 이후 지수명 변경 확인용."""
     names = set()
@@ -132,7 +143,9 @@ def index_names(client, day, words=("코스피", "코스닥")):
         return f"실패 {e.code or type(e).__name__}"
     except Exception as e:  # noqa: BLE001
         return f"실패 {type(e).__name__}"
-    return ", ".join(sorted(names)) or "없음"
+    shown = sorted(names)[:NAMES_SHOWN]
+    more = f" 외 {len(names) - len(shown)}개" if len(names) > len(shown) else ""
+    return f"{len(names)}개: {', '.join(shown) or '없음'}{more}"
 
 
 def format_summary(s):
@@ -155,7 +168,7 @@ def format_summary(s):
     return "\n".join(lines)
 
 
-def main(argv=None, client=None, today=None):
+def main(argv=None, client=None, now=None):
     parser = argparse.ArgumentParser(description="금융위원회 시세 API 실제 응답 확인(요약만 출력).")
     parser.add_argument("--days", type=int, default=5, help="최근 영업일 수 (기본 5)")
     args = parser.parse_args(argv)
@@ -164,13 +177,15 @@ def main(argv=None, client=None, today=None):
     except datagokr.MissingKeyError as e:
         print(e, file=sys.stderr)
         return 2
-    begin, end = recent_business_days(today or datetime.datetime.now(KST).date(), args.days)
+    now = now or datetime.datetime.now(KST)
+    begin, end = recent_business_days(now.date(), args.days)
     print(f"기간 {begin} ~ {end} (영업일 {args.days}일)")
     with tempfile.TemporaryDirectory() as tmp, contextlib.closing(store.connect(Path(tmp) / "check.sqlite")) as conn:
         summaries = [check_target(client, conn, target, begin, end) for target in TARGETS]
     for s in summaries:
         print(format_summary(s))
-    print(f"지수 이름({end}, likeIdxNm 코스피·코스닥): {index_names(client, end)}")
+    published = last_published_day(now)
+    print(f"지수 이름({published} 마지막 공개일, likeIdxNm 코스피·코스닥): {index_names(client, published)}")
     print(f"API 호출 합계 {client.calls_today()}회")
     return 0 if all(s["result"] == "00" for s in summaries) else 1
 
