@@ -1,0 +1,87 @@
+"""예측가 (계획서 2장 '예측가', 사용자 요청 2026-12-03). 표준 라이브러리만 쓴다.
+
+- 예상 시가 = 전날 종가 × (1 + 예측 갭률). 종목은 그날의 호가 단위로 반올림(반올림은 0.5 를 올림),
+  지수는 소수 둘째 자리. 80% 구간도 갭률 두 개(아래·위)를 같은 식으로 가격으로 바꾼다.
+- 종목은 상·하한가(전날 종가 ±30%, 호가 단위 안쪽) 밖으로 예측하지 않는다.
+- 호가 단위는 날짜별 규칙을 따른다. 2023-01-25 개편 전에는 유가증권·코스닥이 달랐고, 개편 뒤에는 같다.
+  출처: 한국거래소 2022-11-01 발표 보도(비즈워치 https://news.bizwatch.co.kr/article/market/2022/11/01/0005).
+  개편으로 1,000~2,000원 5→1원, 1만~2만원 50→10원, 10만~20만원 500→100원이 되고 시장별 단위가 통일됐다.
+- 기준 A(예측가): 학습 구간 갭률의 중앙값, 80% 구간은 10%·90% 분위. 학습 구간은 방향 예측과 같은 walk-forward.
+- 채점: 실제 시가 대비 절대 오차(%), 기준 '갭 0'(전날 종가 그대로)의 오차, 실제 시가가 구간 안에 들었는지.
+"""
+
+import datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from statistics import median, quantiles
+
+from kstock import labels
+
+TICK_REFORM = datetime.date(2023, 1, 25)
+# (이 값 미만, 호가 단위). None 은 그 위 전부
+TICKS_NEW = ((2_000, 1), (5_000, 5), (20_000, 10), (50_000, 50), (200_000, 100), (500_000, 500), (None, 1_000))
+TICKS_OLD = {
+    "KOSPI": ((1_000, 1), (5_000, 5), (10_000, 10), (50_000, 50), (100_000, 100), (500_000, 500), (None, 1_000)),
+    "KOSDAQ": ((1_000, 1), (5_000, 5), (10_000, 10), (50_000, 50), (None, 100)),
+}
+STOCK_MARKET = {"005930": "KOSPI", "000660": "KOSPI", "042700": "KOSPI"}  # 대상 종목의 시장
+INDEX_SOURCES = frozenset({"datagokr_index"})
+PRICE_LIMIT = Decimal("0.3")
+INTERVAL = (0.1, 0.9)  # 80% 구간 = 10%·90% 분위
+
+
+def tick_size(price, day, market):
+    table = TICKS_NEW if day >= TICK_REFORM else TICKS_OLD[market]
+    for upper, tick in table:
+        if upper is None or price < upper:
+            return tick
+
+
+def _to_tick(value, day, market, rounding):
+    tick = tick_size(value, day, market)
+    return int((value / tick).quantize(Decimal(1), rounding=rounding)) * tick
+
+
+def price_from_gap(prev_close, gap, day, source, code):
+    """전날 종가와 갭률로 그날(day) 규칙의 가격. 종목은 호가 단위·상하한가 안, 지수는 소수 둘째 자리."""
+    value = Decimal(str(prev_close)) * (1 + Decimal(str(gap)))
+    if source in INDEX_SOURCES:
+        return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    market = STOCK_MARKET[code]
+    prev = Decimal(str(prev_close))
+    low = _to_tick(prev * (1 - PRICE_LIMIT), day, market, ROUND_CEILING)  # 하한가: 호가 단위로 올림
+    high = _to_tick(prev * (1 + PRICE_LIMIT), day, market, ROUND_FLOOR)  # 상한가: 호가 단위로 내림
+    return min(max(_to_tick(value, day, market, ROUND_HALF_UP), low), high)
+
+
+def gaps_from_labels(label_list):
+    """완료 라벨의 {날짜: 갭률}. 보합(0)은 넣고, 대기·없음·확인 필요는 뺀다."""
+    return {lb.date: lb.gap_rate for lb in label_list if lb.status == labels.READY}
+
+
+class GapMedian:
+    """기준 A(예측가): 학습 구간 갭률의 중앙값, 80% 구간 = 10%·90% 분위. 예측은 (갭률, 아래, 위)."""
+
+    name = "기준 A"
+
+    def fit(self, train, gaps):
+        known = sorted(gaps[d] for d in train if gaps.get(d) is not None)
+        if len(known) < 2:
+            raise ValueError("학습 구간에 갭률이 두 개보다 적습니다.")
+        deciles = quantiles(known, n=10, method="inclusive")
+        self.gap, self.low, self.high = median(known), deciles[0], deciles[-1]
+        return self
+
+    def predict(self, dates):
+        return {d: (self.gap, self.low, self.high) for d in dates}
+
+
+def score_price(label, forecast, source, code):
+    """완료 라벨 하나와 예측 (갭률, 아래, 위)의 채점. 오차는 실제 시가 대비 %."""
+    gap, low, high = forecast
+    prev, actual, day = label.prev_close, label.open, label.date
+    open_ = price_from_gap(prev, gap, day, source, code)
+    lo, hi = price_from_gap(prev, low, day, source, code), price_from_gap(prev, high, day, source, code)
+    base = price_from_gap(prev, 0.0, day, source, code)  # 갭 0 = 전날 종가 그대로
+    return {"open": open_, "low": lo, "high": hi,
+            "abs_err_pct": abs(open_ - actual) / actual * 100, "base_abs_err_pct": abs(base - actual) / actual * 100,
+            "in_interval": lo <= actual <= hi}
