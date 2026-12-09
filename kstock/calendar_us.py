@@ -2,6 +2,11 @@
 
 - NYSE_HOLIDAYS / NYSE_EARLY_CLOSES 는 NYSE 공식 안내를 옮긴 것이다. 목록이 없는 해면 예외를 낸다.
   출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars),
+  2020: NYSE Group 2020·2021·2022 발표(2019-12) (https://ir.theice.com/press/news-details/2019/NYSE-Group-Announces-2020-2021-and-2022-Holiday-and-Early-Closings-Calendar/default.aspx),
+  2021: NYSE Group 2021·2022·2023 발표(2020-12) (https://mondovisione.com/media-and-resources/news/nyse-group-announces-2021-2022-and-2023-holiday-and-early-closings-calendar-20201228/).
+    2021-06-18 은 열림(Juneteenth 는 2022 부터),
+  2022: NYSE Group 2022·2023·2024 발표(2021-12, Juneteenth 06-20 첫 해. 2022-01-01(토)은 대체 휴장 없음) (https://ir.theice.com/press/news-details/2021/NYSE-Group-Announces-2022-2023-and-2024-Holiday-and-Early-Closings-Calendar/default.aspx),
+  2023: NYSE Group 2023·2024·2025 발표(2022-12) (https://ir.theice.com/press/news-details/2022/NYSE-Group-Announces-2023-2024-and-2025-Holiday-and-Early-Closings-Calendar/default.aspx),
   2024: NYSE Group 2024·2025·2026 휴장·조기 마감 발표(2023-11) (https://ir.theice.com/press/news-details/2023/NYSE-Group-Announces-2024-2025-and-2026-Holiday-and-Early-Closings-Calendar/default.aspx),
   2025: NYSE Group 2025·2026·2027 발표(2024) (https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx),
   2026: ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf),
@@ -27,12 +32,20 @@ KR_CLOSE = datetime.time(15, 30)
 T = datetime.time(7, 40)
 
 NYSE_HOLIDAYS = {
+    2020: ("01-01", "01-20", "02-17", "04-10", "05-25", "07-03", "09-07", "11-26", "12-25"),
+    2021: ("01-01", "01-18", "02-15", "04-02", "05-31", "07-05", "09-06", "11-25", "12-24"),
+    2022: ("01-17", "02-21", "04-15", "05-30", "06-20", "07-04", "09-05", "11-24", "12-26"),
+    2023: ("01-02", "01-16", "02-20", "04-07", "05-29", "06-19", "07-04", "09-04", "11-23", "12-25"),
     2024: ("01-01", "01-15", "02-19", "03-29", "05-27", "06-19", "07-04", "09-02", "11-28", "12-25"),
     2025: ("01-01", "01-09", "01-20", "02-17", "04-18", "05-26", "06-19", "07-04", "09-01", "11-27", "12-25"),
     2026: ("01-01", "01-19", "02-16", "04-03", "05-25", "06-19", "07-03", "09-07", "11-26", "12-25"),
     2027: ("01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05", "09-06", "11-25", "12-24"),
 }
 NYSE_EARLY_CLOSES = {  # 13:00 ET 조기 마감
+    2020: ("11-27", "12-24"),
+    2021: ("11-26",),
+    2022: ("11-25",),
+    2023: ("07-03", "11-24"),
     2024: ("07-03", "11-29", "12-24"),
     2025: ("07-03", "11-28", "12-24"),
     2026: ("11-27", "12-24"),
