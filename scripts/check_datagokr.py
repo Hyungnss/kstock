@@ -5,7 +5,8 @@
 
 - 대상 5개(코스피, 코스닥, 005930, 000660, 042700)를 받아 임시 DB 에 넣어 보고, 끝나면 DB 를 지운다.
 - 공개 저장소의 Actions 로그에 남으므로 요약만 출력한다: 행 수, 첫·마지막 날짜, 호출 수, 필드 이름,
-  빠진 필드, mkp/clpr 가 0 이나 빈 값인 행 수, vs·fltRt 유무, 결과 코드와 오류(키·URL 을 가린 글).
+  빠진 필드, mkp/clpr 가 0 이나 빈 값인 행 수, vs·fltRt 유무와 뜻 확인(맞는 행 수), 결과 코드와 오류(키·URL 을 가린 글),
+  게이트웨이 오류의 returnReasonCode·errMsg·returnAuthMsg(코드와 영문 이름만), 지수 이름 목록(likeIdxNm 검색).
 - 가격 값, 인증키, 요청 URL 은 출력하지 않는다. 받은 데이터는 파일로 남기지 않는다.
 """
 
@@ -48,6 +49,34 @@ def _blank_or_zero(value):
         return False  # 숫자가 아닌 글은 0 으로 세지 않는다(변환 단계에서 오류로 나옴)
 
 
+def _number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def vs_checks(items):
+    """vs 가 '전날 종가 대비'인지 값 없이 확인한다. 날짜순으로
+    prev_close: clpr - vs == 전날 clpr 인 행 수 / 전날이 있는 행 수,
+    flt_rate: fltRt ≈ vs / (clpr - vs) × 100 (0.01 차이까지) 인 행 수 / 계산할 수 있는 행 수."""
+    rows = sorted(items, key=lambda i: str(i.get("basDt", "")))
+    prev = {"match": 0, "total": 0}
+    rate = {"match": 0, "total": 0}
+    for before, item in zip([None, *rows], rows):
+        clpr, vs, flt = _number(item.get("clpr")), _number(item.get("vs")), _number(item.get("fltRt"))
+        if clpr is None or vs is None:
+            continue
+        before_close = _number(before.get("clpr")) if before else None
+        if before_close is not None:
+            prev["total"] += 1
+            prev["match"] += abs(clpr - vs - before_close) < 1e-6
+        if flt is not None and clpr != vs:
+            rate["total"] += 1
+            rate["match"] += abs(vs / (clpr - vs) * 100 - flt) <= 0.01 + 1e-9
+    return {"prev_close": prev, "flt_rate": rate}
+
+
 def _safe(message):
     """오류 글에서 URL 을 지운다(키는 클라이언트가 이미 가렸다)."""
     return _URL.sub("<URL>", message)
@@ -71,7 +100,7 @@ def check_target(client, conn, target, begin, end):
             missing=[f for f in EXPECTED[kind] if any(f not in item for item in items)],
             mkp_blank_or_zero=sum(_blank_or_zero(i.get("mkp")) for i in items),
             clpr_blank_or_zero=sum(_blank_or_zero(i.get("clpr")) for i in items),
-            has_vs="vs" in fields, has_fltRt="fltRt" in fields)
+            has_vs="vs" in fields, has_fltRt="fltRt" in fields, vs_checks=vs_checks(items))
         dates = sorted(str(i.get("basDt", "")) for i in items)
         summary["dates"] = (dates[0], dates[-1]) if dates else None
         try:
@@ -84,21 +113,43 @@ def check_target(client, conn, target, begin, end):
     except datagokr.DataGoKrError as e:
         summary["result"] = e.code or type(e).__name__
         summary["error"] = _safe(str(e))
+        if e.gateway:
+            summary["gateway"] = e.gateway
+    except Exception as e:  # noqa: BLE001  예상 못 한 예외: 글에 값이 섞일 수 있어 종류 이름만 남기고 다음 대상으로
+        summary["result"] = type(e).__name__
     summary["calls"] = client.calls_today() - calls_before
     return summary
+
+
+def index_names(client, day, words=("코스피", "코스닥")):
+    """day 하루치에서 이름에 words 가 든 지수 이름 목록(이름만, 값은 빼고). 2024-12-06 이후 지수명 변경 확인용."""
+    names = set()
+    try:
+        for word in words:
+            items = client.fetch_all(datagokr.INDEX_URL, {"likeIdxNm": word, "basDt": day.strftime("%Y%m%d")})
+            names.update(str(i.get("idxNm", "")) for i in items)
+    except datagokr.DataGoKrError as e:
+        return f"실패 {e.code or type(e).__name__}"
+    except Exception as e:  # noqa: BLE001
+        return f"실패 {type(e).__name__}"
+    return ", ".join(sorted(names)) or "없음"
 
 
 def format_summary(s):
     lines = [f"[{s['target']}] 결과 {s['result']}, 호출 {s['calls']}회"]
     if "error" in s:
         lines.append(f"  오류: {s['error']}")
+    if "gateway" in s:
+        lines.append(f"  게이트웨이: {datagokr.describe_gateway(s['gateway'])}")
     if "rows" in s:
         span = f"{s['dates'][0]} ~ {s['dates'][1]}" if s["dates"] else "없음"
         lines += [f"  행 {s['rows']}개, 날짜 {span}",
                   f"  필드: {', '.join(s['fields']) or '없음'}",
                   f"  빠진 필드: {', '.join(s['missing']) or '없음'}",
                   f"  mkp 0/빈 값 {s['mkp_blank_or_zero']}행, clpr 0/빈 값 {s['clpr_blank_or_zero']}행",
-                  f"  vs {'있음' if s['has_vs'] else '없음'}, fltRt {'있음' if s['has_fltRt'] else '없음'}"]
+                  f"  vs {'있음' if s['has_vs'] else '없음'}, fltRt {'있음' if s['has_fltRt'] else '없음'}",
+                  "  vs 뜻: 종가-vs=전날 종가 {0[match]}/{0[total]}행, fltRt≈vs/(종가-vs)×100 {1[match]}/{1[total]}행"
+                  .format(s["vs_checks"]["prev_close"], s["vs_checks"]["flt_rate"])]
     if "saved" in s:
         lines.append(f"  임시 DB 저장: {s['saved']}")
     return "\n".join(lines)
@@ -119,6 +170,7 @@ def main(argv=None, client=None, today=None):
         summaries = [check_target(client, conn, target, begin, end) for target in TARGETS]
     for s in summaries:
         print(format_summary(s))
+    print(f"지수 이름({end}, likeIdxNm 코스피·코스닥): {index_names(client, end)}")
     print(f"API 호출 합계 {client.calls_today()}회")
     return 0 if all(s["result"] == "00" for s in summaries) else 1
 
