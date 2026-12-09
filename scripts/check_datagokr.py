@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kstock import store  # noqa: E402
-from kstock.availability import KST, datagokr_available_at, is_business_day  # noqa: E402
+from kstock.availability import KST, is_business_day, last_published_day  # noqa: E402
 from kstock.sources import datagokr  # noqa: E402
 
 EXPECTED = {  # to_price_table 이 읽는 필드
@@ -123,14 +123,6 @@ def check_target(client, conn, target, begin, end):
 
 
 NAMES_SHOWN = 50
-
-
-def last_published_day(now):
-    """now 에 값이 이미 공개된(datagokr_available_at <= now) 가장 최근 영업일."""
-    day = now.date()
-    while not (is_business_day(day) and datagokr_available_at(day) <= now):
-        day -= datetime.timedelta(days=1)
-    return day
 
 
 def index_names(client, day, words=("코스피", "코스닥")):

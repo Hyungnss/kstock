@@ -81,6 +81,14 @@ def datagokr_available_at(day):
     return datetime.datetime.combine(release_day, DATAGOKR_RELEASE_TIME, tzinfo=KST)
 
 
+def last_published_day(now):
+    """now 에 금융위원회 값이 이미 공개된(datagokr_available_at <= now) 가장 최근 영업일."""
+    day = now.date()
+    while not (is_business_day(day) and datagokr_available_at(day) <= now):
+        day -= datetime.timedelta(days=1)
+    return day
+
+
 def usable_at(table, t):
     """공개 시각(available_at)이 t 이전인 행만 남긴다. t 이후에 공개되는 값은 쓰지 않는다."""
     if t.tzinfo is None:
