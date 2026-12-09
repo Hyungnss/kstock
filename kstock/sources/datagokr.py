@@ -1,4 +1,10 @@
-"""공공데이터포털 금융위원회 주식시세정보(getStockPriceInfo)·지수시세정보(getStockMarketIndex) 클라이언트.
+"""공공데이터포털 금융위원회 주식시세정보·지수시세정보 V2 클라이언트.
+
+- 주소(2026-12 확인, 포털 페이지 15094808·15094807 의 swagger): 서비스 GetStockSecuritiesInfoService_V2 의
+  getStockPriceInfo_V2, GetMarketIndexInfoService_V2 의 getStockMarketIndex_V2. 예전 주소(V2 없음)는
+  NO_OPENAPI_SERVICE_ERROR(12)로 막혔다. 요청·응답 필드 이름은 예전과 같다.
+- 지수는 "2024-12-06 이후 일부 지수명 변경" 안내가 있다. 코스피·코스닥의 idxNm 값은 활용가이드(보안문자 뒤)를
+  못 열어 확인하지 못했다. scripts/check_datagokr.py 가 실제 이름 목록을 출력한다.
 
 - 인증키는 환경 변수 DATA_GO_KR_KEY 에서만 읽는다. 키는 로그, 예외 메시지, repr 에 남기지 않는다.
 - 표준 라이브러리(urllib)만 쓴다.
@@ -9,6 +15,7 @@ import datetime
 import http.client
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -20,9 +27,9 @@ import pandas as pd
 from kstock.availability import KST, datagokr_available_at
 
 KEY_ENV = "DATA_GO_KR_KEY"
-_BASE = "https://apis.data.go.kr/1160100/service"
-STOCK_URL = f"{_BASE}/GetStockSecuritiesInfoService/getStockPriceInfo"
-INDEX_URL = f"{_BASE}/GetMarketIndexInfoService/getStockMarketIndex"
+_BASE = "https://apis.data.go.kr/1160100"
+STOCK_URL = f"{_BASE}/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
+INDEX_URL = f"{_BASE}/GetMarketIndexInfoService_V2/getStockMarketIndex_V2"
 STOCK_CODES = ("005930", "000660", "042700")
 INDEX_NAMES = ("코스피", "코스닥")
 
@@ -31,10 +38,16 @@ _RETRY_CODES = {"01", "02", "04", "05"}  # 서버 쪽 일시 오류만 다시 �
 TABLE_COLUMNS = ["kind", "code", "name", "base_date", "open", "high", "low", "close", "volume", "available_at"]
 
 
+GATEWAY_FIELDS = ("returnReasonCode", "errMsg", "returnAuthMsg")
+
+
 class DataGoKrError(Exception):
-    def __init__(self, message, code=None):
+    """code: 결과 코드(또는 HTTP400 등). gateway: 게이트웨이 오류 XML 의 코드·영문 이름(없으면 빈 dict)."""
+
+    def __init__(self, message, code=None, gateway=None):
         super().__init__(message)
         self.code = code
+        self.gateway = gateway or {}
 
 
 class MissingKeyError(DataGoKrError):
@@ -50,6 +63,31 @@ def _urlopen(url, timeout):
         return response.read().decode("utf-8")
 
 
+def _plain_name(text):
+    """코드·영문 이름만 남긴다: 앞에서부터 영문·숫자·밑줄로만 된 낱말을, 다른 글자가 든 낱말(주소, 키 등)이 나오기 전까지."""
+    words = []
+    for word in (text or "").split():
+        if not re.fullmatch(r"[A-Za-z0-9_]+", word):
+            break
+        words.append(word)
+    return " ".join(words)[:60]
+
+
+def gateway_error(text):
+    """오류 응답 글에서 returnReasonCode·errMsg·returnAuthMsg 를 뽑는다. XML 이 아니면 ..._ERROR 이름만 찾는다."""
+    try:
+        root = ET.fromstring(text.strip())
+        found = {name: _plain_name(root.findtext(f".//{name}")) for name in GATEWAY_FIELDS}
+    except ET.ParseError:
+        name = re.search(r"[A-Z][A-Z0-9_]*_ERROR", text)
+        found = {"returnAuthMsg": name.group(0)[:60]} if name else {}
+    return {k: v for k, v in found.items() if v}
+
+
+def describe_gateway(gateway):
+    return ", ".join(f"{k} {gateway[k]}" for k in GATEWAY_FIELDS if k in gateway)
+
+
 def parse_response(text):
     """응답 글을 (items, total_count) 로 바꾼다. 오류 응답이면 DataGoKrError."""
     text = text.strip()
@@ -63,7 +101,7 @@ def parse_response(text):
         message = root.findtext(".//returnAuthMsg") or root.findtext(".//resultMsg") or ""
         if code == NO_DATA:
             return [], 0
-        raise DataGoKrError(f"API 오류 {code}: {message}", code=code)
+        raise DataGoKrError(f"API 오류 {code}: {message}", code=code, gateway=gateway_error(text))
     try:
         response = json.loads(text)["response"]
         header, body = response["header"], response.get("body") or {}
@@ -109,6 +147,11 @@ class DataGoKrClient:
             text = text.replace(secret, "***")
         return text
 
+    def _safe_gateway(self, gateway):
+        """한 번 더 거른다: 키(영문·숫자 부분)와 8자 이상 겹치는 값은 버린다. 가리기(_redact) 뒤의 예비 장치."""
+        rest = re.sub(r"[^A-Za-z0-9_ ]", "", self.__key)
+        return {k: v for k, v in gateway.items() if not any(v[i:i + 8] in rest for i in range(len(v) - 7))}
+
     def _count_call(self):
         today = self._now().date()
         if self._calls.get(today, 0) >= self.daily_limit:
@@ -124,12 +167,17 @@ class DataGoKrClient:
             try:
                 return parse_response(self._transport(f"{url}?{query}", self.timeout))
             except urllib.error.HTTPError as e:
-                last = DataGoKrError(self._redact(f"HTTP 오류 {e.code}"), code=f"HTTP{e.code}")
+                try:  # 400·403 도 본문에 게이트웨이 오류 XML 이 올 수 있다
+                    gateway = self._safe_gateway(gateway_error(self._redact(e.read(4096).decode("utf-8", "replace"))))
+                except (OSError, http.client.HTTPException, AttributeError, ValueError):
+                    gateway = {}
                 e.close()
+                detail = f" ({describe_gateway(gateway)})" if gateway else ""
+                last = DataGoKrError(self._redact(f"HTTP 오류 {e.code}{detail}"), code=f"HTTP{e.code}", gateway=gateway)
                 if e.code < 500:
                     break
             except DataGoKrError as e:
-                last = DataGoKrError(self._redact(str(e)), code=e.code)
+                last = DataGoKrError(self._redact(str(e)), code=e.code, gateway=self._safe_gateway(e.gateway))
                 if e.code not in _RETRY_CODES:
                     break
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
