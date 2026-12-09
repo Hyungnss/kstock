@@ -77,3 +77,10 @@ def test_git_error_hides_url(tmp_path):
     with pytest.raises(records_git.RecordsGitError, match="git checkout 실패") as info:  # 네트워크 없이 주소가 든 오류
         records_git.git(repo, "checkout", "https://example.invalid/x/kstock-records.git")
     assert "://" not in str(info.value) and "<URL>" in str(info.value)
+
+
+def test_diff_error_is_not_taken_as_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(records_git, "git", lambda repo, *args: "")
+    monkeypatch.setattr(records_git.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 128))
+    with pytest.raises(records_git.RecordsGitError, match="git diff 실패 \\(종료 코드 128\\)"):
+        records_git.commit_and_push(tmp_path, "m")
