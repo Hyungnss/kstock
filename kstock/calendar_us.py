@@ -16,7 +16,7 @@ import datetime
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
-from kstock.availability import KST, is_business_day
+from kstock.availability import KST, is_business_day, previous_business_day
 
 NY = ZoneInfo("America/New_York")
 CLOSE = datetime.time(16, 0)
@@ -66,13 +66,6 @@ def us_session(day):
     return UsSession(day, close.astimezone(KST), early)
 
 
-def previous_kr_trading_day(day):
-    day -= datetime.timedelta(days=1)
-    while not is_business_day(day):
-        day -= datetime.timedelta(days=1)
-    return day
-
-
 @dataclass(frozen=True)
 class Overnight:
     start: datetime.datetime  # 직전 한국 거래일 15:30 KST
@@ -97,7 +90,7 @@ def overnight(x):
     """
     if not is_business_day(x):
         raise ValueError(f"{x} 는 한국 거래일이 아닙니다. 휴장일에는 예측하지 않습니다.")
-    start = datetime.datetime.combine(previous_kr_trading_day(x), KR_CLOSE, tzinfo=KST)
+    start = datetime.datetime.combine(previous_business_day(x), KR_CLOSE, tzinfo=KST)
     end = datetime.datetime.combine(x, T, tzinfo=KST)
     sessions = []
     day = start.date() - datetime.timedelta(days=1)  # 미국 날짜는 KST 보다 하루 늦을 수 있다

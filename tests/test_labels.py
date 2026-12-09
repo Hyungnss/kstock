@@ -82,3 +82,20 @@ def test_missing_and_bad_values(conn):
     assert labels.make_label(conn, SRC, "005930", D(2026, 10, 1), LATE).status == "없음"  # 시가 0
     with pytest.raises(ValueError, match="시간대"):
         labels.make_label(conn, SRC, "005930", D(2026, 9, 28), datetime.datetime(2026, 10, 5))
+
+
+def save(conn, source, code, rows):
+    store.save_prices(conn, source, [{"code": code, "base_date": d, "open": o, "high": o, "low": o, "close": c,
+                                      "volume": 1, "base_price": b, "available_at": datagokr_available_at(d)}
+                                     for d, o, c, b in rows], LATE)
+
+
+def test_base_price_marks_adjusted_day(conn):
+    x = D(2026, 9, 28)
+    save(conn, SRC, "000003", [(D(2026, 9, 23), 10000, 10000, None), (x, 9900, 9950, 9800)])  # 배당락: 기준가 9800
+    adjusted = labels.make_label(conn, SRC, "000003", x, LATE)
+    assert (adjusted.status, adjusted.direction, adjusted.open) == ("확인 필요", None, 9900)  # 갭 -1% 라도
+    save(conn, SRC, "000004", [(D(2026, 9, 23), 10000, 10000, None), (x, 9900, 9950, 10000)])  # 기준가 = 전날 종가
+    assert labels.make_label(conn, SRC, "000004", x, LATE).direction == "내림"
+    save(conn, "datagokr_index", "000003", [(D(2026, 9, 23), 10000, 10000, None), (x, 9900, 9950, 9800)])
+    assert labels.make_label(conn, "datagokr_index", "000003", x, LATE).status == "완료"  # 지수에는 적용 안 함

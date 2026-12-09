@@ -50,6 +50,14 @@ def next_business_day(day, skip=frozenset()):
     return day
 
 
+def previous_business_day(day):
+    """day 직전 KRX 영업일(주말과 KRX 휴장일을 건너뜀). 라벨의 전 거래일, 밤사이 범위의 시작에 쓴다."""
+    day -= datetime.timedelta(days=1)
+    while not is_business_day(day):
+        day -= datetime.timedelta(days=1)
+    return day
+
+
 def datagokr_available_at(day):
     """금융위원회 시세 API 의 날짜 D 값 공개 시각 = D 다음 영업일 13:00 KST.
 

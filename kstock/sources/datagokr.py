@@ -35,7 +35,8 @@ INDEX_NAMES = ("코스피", "코스닥")
 
 NO_DATA = "03"  # NODATA_ERROR: 빈 결과로 본다
 _RETRY_CODES = {"01", "02", "04", "05"}  # 서버 쪽 일시 오류만 다시 시도. 30(키)·22(한도) 등은 바로 실패
-TABLE_COLUMNS = ["kind", "code", "name", "base_date", "open", "high", "low", "close", "volume", "available_at"]
+TABLE_COLUMNS = ["kind", "code", "name", "base_date", "open", "high", "low", "close", "volume", "base_price",
+                 "available_at"]
 
 
 GATEWAY_FIELDS = ("returnReasonCode", "errMsg", "returnAuthMsg")
@@ -63,23 +64,28 @@ def _urlopen(url, timeout):
         return response.read().decode("utf-8")
 
 
-def _plain_name(text):
-    """코드·영문 이름만 남긴다: 앞에서부터 영문·숫자·밑줄로만 된 낱말을, 다른 글자가 든 낱말(주소, 키 등)이 나오기 전까지."""
+# 필드마다 남길 낱말의 형식과 최대 낱말 수. 앞에서부터 형식에 맞는 낱말만, 맞지 않는 낱말(주소, 키, 값 등)이
+# 나오기 전까지 남긴다.
+_GATEWAY_WORD = {"returnReasonCode": (r"\d{1,3}", 1), "returnAuthMsg": (r"[A-Z_]+", 1), "errMsg": (r"[A-Z]+", 5)}
+
+
+def _plain_name(field, text):
+    pattern, most = _GATEWAY_WORD[field]
     words = []
-    for word in (text or "").split():
-        if not re.fullmatch(r"[A-Za-z0-9_]+", word):
+    for word in (text or "").split()[:most]:
+        if not re.fullmatch(pattern, word):
             break
         words.append(word)
-    return " ".join(words)[:60]
+    return " ".join(words)
 
 
 def gateway_error(text):
     """오류 응답 글에서 returnReasonCode·errMsg·returnAuthMsg 를 뽑는다. XML 이 아니면 ..._ERROR 이름만 찾는다."""
     try:
         root = ET.fromstring(text.strip())
-        found = {name: _plain_name(root.findtext(f".//{name}")) for name in GATEWAY_FIELDS}
+        found = {name: _plain_name(name, root.findtext(f".//{name}")) for name in GATEWAY_FIELDS}
     except ET.ParseError:
-        name = re.search(r"[A-Z][A-Z0-9_]*_ERROR", text)
+        name = re.search(r"\b[A-Z][A-Z_]*_ERROR\b", text)
         found = {"returnAuthMsg": name.group(0)[:60]} if name else {}
     return {k: v for k, v in found.items() if v}
 
@@ -148,9 +154,11 @@ class DataGoKrClient:
         return text
 
     def _safe_gateway(self, gateway):
-        """한 번 더 거른다: 키(영문·숫자 부분)와 8자 이상 겹치는 값은 버린다. 가리기(_redact) 뒤의 예비 장치."""
-        rest = re.sub(r"[^A-Za-z0-9_ ]", "", self.__key)
-        return {k: v for k, v in gateway.items() if not any(v[i:i + 8] in rest for i in range(len(v) - 7))}
+        """한 번 더 거른다: 키(영문·숫자 부분)와 8자 이상 겹치는 낱말만 뺀다. 가리기(_redact) 뒤의 예비 장치."""
+        rest = re.sub(r"[^A-Za-z0-9_]", "", self.__key)
+        safe = {k: " ".join(w for w in v.split() if not any(w[i:i + 8] in rest for i in range(len(w) - 7)))
+                for k, v in gateway.items()}
+        return {k: v for k, v in safe.items() if v}
 
     def _count_call(self):
         today = self._now().date()
@@ -214,7 +222,10 @@ class DataGoKrClient:
 
 
 def to_price_table(items, kind):
-    """API 항목을 표준 표로 바꾼다. 값은 수정하지 않은 원주가 그대로다."""
+    """API 항목을 표준 표로 바꾼다. 값은 수정하지 않은 원주가 그대로다.
+
+    base_price = clpr - vs (그날의 기준가). vs 가 없거나 빈 값이면 NaN(저장할 때 NULL).
+    """
     rows = []
     for item in items:
         try:
@@ -226,9 +237,17 @@ def to_price_table(items, kind):
                 "base_date": base_date,
                 **{col: pd.to_numeric(item[field]) for col, field in
                    (("open", "mkp"), ("high", "hipr"), ("low", "lopr"), ("close", "clpr"), ("volume", "trqu"))},
+                "base_price": _base_price(item),
                 "available_at": datagokr_available_at(base_date),
             })
         except (KeyError, ValueError, TypeError) as e:
             raise DataGoKrError(f"항목을 표로 바꾸지 못했습니다: {type(e).__name__}: {e}") from None
     table = pd.DataFrame(rows, columns=TABLE_COLUMNS)
     return table.sort_values(["base_date", "code"], ignore_index=True)
+
+
+def _base_price(item):
+    vs = item.get("vs")
+    if vs is None or str(vs).strip() == "":
+        return float("nan")
+    return float(pd.to_numeric(item["clpr"]) - pd.to_numeric(vs))
