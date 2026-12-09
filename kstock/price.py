@@ -2,7 +2,10 @@
 
 - 예상 시가 = 전날 종가 × (1 + 예측 갭률). 종목은 그날의 호가 단위로 반올림(반올림은 0.5 를 올림),
   지수는 소수 둘째 자리. 80% 구간도 갭률 두 개(아래·위)를 같은 식으로 가격으로 바꾼다.
-- 종목은 상·하한가(전날 종가 ±30%, 호가 단위 안쪽) 밖으로 예측하지 않는다.
+- 종목은 상·하한가 밖으로 예측하지 않는다. 계산은 KRX 안내(Daily Price Limits,
+  https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201T5.jsp)대로:
+  ① 기준가격 × 0.3, ② 그 금액을 **기준가격의** 호가 단위 미만 절사, ③ 기준가격에 더하거나 빼고 그 가격의 호가 단위
+  미만 절사. 예: 9,980원 → 2,994 → 2,990 → 상한 12,970, 하한 6,990. 기준가격은 전날 종가로 둔다.
 - 호가 단위는 날짜별 규칙을 따른다. 2023-01-25 개편 전에는 유가증권·코스닥이 달랐고, 개편 뒤에는 같다.
   출처: 한국거래소 2022-11-01 발표 보도(비즈워치 https://news.bizwatch.co.kr/article/market/2022/11/01/0005).
   개편으로 1,000~2,000원 5→1원, 1만~2만원 50→10원, 10만~20만원 500→100원이 되고 시장별 단위가 통일됐다.
@@ -11,7 +14,7 @@
 """
 
 import datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from statistics import median, quantiles
 
 from kstock import labels
@@ -36,9 +39,16 @@ def tick_size(price, day, market):
             return tick
 
 
-def _to_tick(value, day, market, rounding):
-    tick = tick_size(value, day, market)
+def _to_tick(value, day, market, rounding, at=None):
+    """value 를 호가 단위로. 단위는 at(없으면 value) 가격대의 것."""
+    tick = tick_size(value if at is None else at, day, market)
     return int((value / tick).quantize(Decimal(1), rounding=rounding)) * tick
+
+
+def limit_prices(base, day, market):
+    """(하한가, 상한가). KRX 3단계 계산(맨 위 설명). 절사는 모두 내림."""
+    amount = _to_tick(Decimal(str(base)) * PRICE_LIMIT, day, market, ROUND_FLOOR, at=base)
+    return tuple(_to_tick(Decimal(str(base)) + sign * amount, day, market, ROUND_FLOOR) for sign in (-1, 1))
 
 
 def price_from_gap(prev_close, gap, day, source, code):
@@ -48,8 +58,7 @@ def price_from_gap(prev_close, gap, day, source, code):
         return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     market = STOCK_MARKET[code]
     prev = Decimal(str(prev_close))
-    low = _to_tick(prev * (1 - PRICE_LIMIT), day, market, ROUND_CEILING)  # 하한가: 호가 단위로 올림
-    high = _to_tick(prev * (1 + PRICE_LIMIT), day, market, ROUND_FLOOR)  # 상한가: 호가 단위로 내림
+    low, high = limit_prices(prev, day, market)
     return min(max(_to_tick(value, day, market, ROUND_HALF_UP), low), high)
 
 
