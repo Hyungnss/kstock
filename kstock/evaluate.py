@@ -83,3 +83,27 @@ def paired_comparison(probs_a, probs_b, outcomes, loss="brier", block=10, n_boot
     return {"n": len(days), "excluded": len(either) - len(days), "flat": flat,
             "no_outcome": sum(1 for d in predicted if d not in outcomes), "mean_diff": fmean(diffs),
             "ci_low": lo, "ci_high": hi, "verdict": verdict}
+
+
+def paired_loss_comparison(loss_a, loss_b, block=10, n_boot=2000, seed=0, level=0.95):
+    """하루 손실 dict 두 개({날짜: 손실})를 같은 날끼리 비교한다(예측가 MAE 등). 차이 = A - B, 음수면 A 가 나음."""
+    days = sorted(set(loss_a) & set(loss_b))
+    if not days:
+        raise ValueError("둘 다 있는 날이 없습니다.")
+    diffs = [loss_a[d] - loss_b[d] for d in days]
+    lo, hi = block_bootstrap_ci(diffs, block, n_boot, seed, level)
+    verdict = "차이 없음" if lo <= 0 <= hi else ("A 가 나음" if hi < 0 else "B 가 나음")
+    return {"n": len(days), "excluded": len(set(loss_a) ^ set(loss_b)), "mean_a": fmean(loss_a[d] for d in days),
+            "mean_b": fmean(loss_b[d] for d in days), "mean_diff": fmean(diffs), "ci_low": lo, "ci_high": hi,
+            "verdict": verdict}
+
+
+def interval_coverage(inside, target=0.8, block=10, n_boot=2000, seed=0, level=0.95):
+    """구간 적중 비율({날짜: 안에 들었는지})이 target 에 가까운지. 블록 부트스트랩 구간이 target 을 품으면 '맞음'."""
+    days = sorted(inside)
+    if not days:
+        raise ValueError("값이 없습니다.")
+    values = [float(inside[d]) for d in days]
+    lo, hi = block_bootstrap_ci(values, block, n_boot, seed, level)
+    verdict = "맞음" if lo <= target <= hi else ("구간이 좁음" if hi < target else "구간이 넓음")
+    return {"n": len(days), "rate": fmean(values), "ci_low": lo, "ci_high": hi, "verdict": verdict}

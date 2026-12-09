@@ -10,6 +10,9 @@
   predict_direction(dates) 가 있으면 적중률에는 그것을 쓴다. 모델·기준 D 는 PREDICTORS 에 더해 끼운다.
 - 짝 비교: 첫 예측기와 나머지를 같은 날끼리 Brier 로 비교한다(kstock.evaluate.paired_comparison).
   두 번째 방법이 아직 없어, 지금은 기준 A 와 동전 던지기(늘 0.5)로 틀만 보여 준다.
+- 예측가(계획서 2장): 기준 A(학습 구간 갭률 중앙값, 80% 구간 = 10%·90% 분위)를 같은 walk-forward 로 돌려
+  MAE(%, 실제 시가 대비)를 기준 '갭 0'(전날 종가 그대로)과 짝 비교하고, 80% 구간 적중 비율을 본다.
+  기준 'EWY 변화율'은 미국 시세 출처가 정해질 때까지 '미정'으로만 적는다.
 - 보고서에는 가격에서 나온 값이 들어가므로 파일로만 쓴다(비공개 저장소용). 화면에는 쓴 대상 수만 낸다.
 - DB 는 읽기 전용으로 연다(예전 DB 이전 같은 쓰기를 하지 않음).
 """
@@ -23,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kstock import evaluate, labels  # noqa: E402
+from kstock import evaluate, labels, price  # noqa: E402
 from kstock.availability import KST, is_business_day  # noqa: E402
 from kstock.walkforward import AlwaysUp, monthly_splits, train_outcomes  # noqa: E402
 
@@ -154,6 +157,34 @@ def target_section(code, label_list, results, n_boot):
     return lines
 
 
+def run_price(source, code, label_list, min_train):
+    """예측가 기준 A 를 매월 재학습 walk-forward 로 돌려 채점한 {날짜: score_price 결과}. 완료 라벨인 날만."""
+    gaps = price.gaps_from_labels(label_list)
+    by_date = {lb.date: lb for lb in label_list}
+    scored = {}
+    for split in monthly_splits([lb.date for lb in label_list], min_train=min_train):
+        model = price.GapMedian().fit(split.train, {d: gaps[d] for d in split.train if d in gaps})  # 학습 날짜만
+        for day, forecast in model.predict([d for d in split.test if d in gaps]).items():
+            scored[day] = price.score_price(by_date[day], forecast, source, code)
+    return scored
+
+
+def price_section(scored, n_boot):
+    lines = ["", "예측가 (기준 A: 학습 구간 갭률 중앙값, 80% 구간 = 10%·90% 분위, 오차는 실제 시가 대비 %)", ""]
+    if not scored:
+        return lines + ["채점된 날 없음"]
+    mae = evaluate.paired_loss_comparison({d: s["abs_err_pct"] for d, s in scored.items()},
+                                          {d: s["base_abs_err_pct"] for d, s in scored.items()}, n_boot=n_boot)
+    cov = evaluate.interval_coverage({d: s["in_interval"] for d, s in scored.items()}, n_boot=n_boot)
+    return lines + [
+        "| 비교 (A = 기준 A, B = 갭 0) | n | A MAE(%) | B MAE(%) | 평균 차이 | 95% 구간 | 판정 |", "|---|---|---|---|---|---|---|",
+        f"| 갭 0 | {mae['n']} | {mae['mean_a']:.4f} | {mae['mean_b']:.4f} | {mae['mean_diff']:.4f} | "
+        f"[{mae['ci_low']:.4f}, {mae['ci_high']:.4f}] | {mae['verdict']} |",
+        "| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |", "",
+        "| 80% 구간 적중 | n | 비율 | 95% 구간 | 판정 |", "|---|---|---|---|---|",
+        f"| 기준 A | {cov['n']} | {cov['rate']:.4f} | [{cov['ci_low']:.4f}, {cov['ci_high']:.4f}] | {cov['verdict']} |"]
+
+
 def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
     lines = ["# 1단계 비교표", "", f"- 라벨 시점: {now.isoformat()}",
              f"- 예측기: {', '.join(PREDICTORS[n].name for n in names)} (매월 재학습 walk-forward, 최소 학습 {min_train}일)",
@@ -173,7 +204,8 @@ def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
         except ValueError as e:  # 학습 구간에 결과가 없는 등
             lines += [f"## {code}", "", f"계산 못 함: {e}", ""]
             continue
-        lines += target_section(code, label_list, results, n_boot) + [""]
+        lines += target_section(code, label_list, results, n_boot)
+        lines += price_section(run_price(source, code, label_list, min_train), n_boot) + [""]
         written += 1
     return "\n".join(lines), written
 
