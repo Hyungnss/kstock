@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kstock import evaluate, labels  # noqa: E402
 from kstock.availability import KST, is_business_day  # noqa: E402
-from kstock.walkforward import AlwaysUp, monthly_splits  # noqa: E402
+from kstock.walkforward import AlwaysUp, monthly_splits, train_outcomes  # noqa: E402
 
 TARGETS = (("datagokr_index", "코스피"), ("datagokr_index", "코스닥"), ("datagokr_stock", "005930"),
            ("datagokr_stock", "000660"), ("datagokr_stock", "042700"))
@@ -99,7 +99,7 @@ def run_predictors(dates, outcomes, names, min_train):
     for name in names:
         probs, directions = {}, {}
         for split in splits:
-            model = PREDICTORS[name]().fit(split.train, outcomes)
+            model = PREDICTORS[name]().fit(split.train, train_outcomes(split.train, outcomes))  # 학습 날짜 정답만
             probs.update(model.predict(split.test))
             directions.update(getattr(model, "predict_direction", model.predict)(split.test))
         results[name] = (PREDICTORS[name].name, probs, directions)
@@ -146,7 +146,8 @@ def target_section(code, label_list, results, n_boot):
 def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
     lines = ["# 1단계 비교표", "", f"- 라벨 시점: {now.isoformat()}",
              f"- 예측기: {', '.join(PREDICTORS[n].name for n in names)} (매월 재학습 walk-forward, 최소 학습 {min_train}일)",
-             "- Brier 는 낮을수록 좋음. 보합·정답 없는 날은 채점에서 뺌", ""]
+             "- Brier 는 낮을수록 좋음. 보합·정답 없는 날은 채점에서 뺌",
+             "- 동전 던지기(늘 0.5)는 짝 비교의 틀 확인용이다. 비교할 방법으로 보지 않는다", ""]
     written = 0
     for source, code in targets:
         label_list = target_labels(conn, source, code, now)
