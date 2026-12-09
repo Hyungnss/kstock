@@ -44,6 +44,11 @@ def test_report_written_to_file_only(tmp_path, capsys):
     # 12-07·08 은 값이 없고 공개 전이라 대기. 첫 날(08-03)은 전날 값이 없어 없음
     assert f"영업일 {len(days) + 2}일: 완료 {len(days) - 2}(보합 1), 확인 필요 1, 없음 1, 대기 2" in text
     assert "| 기준 A |" in text and "| 동전 던지기 |" in text and "보정 표 (기준 A)" in text
+    # 보합(11-10)·확인 필요·없음·대기를 뺀 날 중 오른 날. 값은 i % 3 규칙에서 나옴
+    ups = sum(1 for i, d in enumerate(days) if i and d not in SPECIAL and i % 3)
+    downs = sum(1 for i, d in enumerate(days) if i and d not in SPECIAL and not i % 3)
+    assert f"시가 갭 오른 날 비율(보합 제외): {ups / (ups + downs):.4f} ({ups}/{ups + downs}일)." in text
+    assert "기준 A 의 적중률은 50% 가 아니라 이 값과 비교해야" in text and "정답: 시가가 전날 종가보다 높은지" in text
     assert "짝 비교 (Brier, A = 기준 A, B = 동전 던지기, 차이 = A - B)" in text and "| 정답 없음 |" in text
 
 
