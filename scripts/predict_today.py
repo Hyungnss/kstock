@@ -9,7 +9,11 @@
 - 입력: raw_prices 에서 usable_at(T)(available_at <= T)를 통과하고, 받은 시각(fetched_at)도 T 이전인 행만 쓴다.
   나중에 받은 값(과거 자료 받기 등)은 공개 시각이 T 전이어도 T 에는 손에 없었으므로 뺀다.
   revisions(나중에 고쳐진 값)는 쓰지 않는다. 라벨도 now=T 로 만들어 같은 규칙을 한 번 더 건다.
-- 학습: 그 행만으로 대상별 정답 라벨(labels)을 만들고, X 보다 앞선 날의 오름·내림 정답만 fit 에 넘긴다.
+- 학습은 매월 재학습이다(계획서 5-2, 과거 검증 walk_forward 와 같음). X 가 속한 달의 첫 거래일 T0(07:40)를
+  train_cutoff 로 두고, T 에 손에 있던 행 가운데 available_at <= T0 인 것만으로 라벨을 now=T0 으로 만들어 fit 한다.
+  그러면 지난달 마지막 거래일의 정답(T0 날 13:00 공개)은 빠져 과거 검증의 embargo=1 과 같아진다.
+  같은 달 안에서는 날마다 같은 학습이 되므로, 달이 바뀌는 날만 다시 학습하는 것과 결과가 같다.
+- 입력 요약: 대상별로 T 에 손에 있던 행을 날짜 순으로 sha256 한 값(input_sha256)을 남긴다(계획서 4-6).
 - 기록(계획서 4-6, 고칠 수 없음): <out-dir>/predictions/YYYY/X.json 새 파일 하나. 이미 있으면 덮어쓰지 않고 실패(종료 코드 1).
   채점(다음 날 결과)은 나중에 scores/ 에 따로 붙인다.
 - 기록에는 확률이 들어가므로 화면에는 파일 경로와 대상 수만 낸다.
@@ -18,6 +22,7 @@
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -76,6 +81,21 @@ def known_at(conn, source, code, t):
     return table[table["fetched_at"] <= t]
 
 
+def month_cutoff(x):
+    """X 가 속한 달의 첫 거래일 T0(07:40 KST). 매월 재학습의 학습 기준 시각."""
+    day = x.replace(day=1)
+    while not is_business_day(day):
+        day += datetime.timedelta(days=1)
+    return datetime.datetime.combine(day, T_TIME, tzinfo=KST)
+
+
+def input_sha256(table):
+    """T 에 손에 있던 행의 요약 해시. 같은 입력이었는지 나중에 확인하는 용도."""
+    rows = [[r.date, r.open, r.high, r.low, r.close, r.volume, None if pd.isna(r.base_price) else r.base_price,
+             r.available_at.isoformat(), r.fetched_at.isoformat()] for r in table.sort_values("date").itertuples()]
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def _snapshot(table):
     """T 에 알던 행만 든 메모리 DB. 라벨은 이 DB 로만 만든다."""
     conn = store.connect(":memory:")
@@ -86,26 +106,31 @@ def _snapshot(table):
     return conn
 
 
-def predict_target(conn, source, code, x, t, names):
+def predict_target(conn, source, code, x, t, names, t0=None):
+    """한 대상의 예측. t0(학습 기준 시각)의 기본은 month_cutoff(x)."""
+    t0 = t0 or month_cutoff(x)
     table = known_at(conn, source, code, t)
     entry = {"last_input_date": max(table["date"]) if len(table) else None,
-             "last_outcome_date": None, "train_days": 0, "prob_up": {}}
+             "input_sha256": input_sha256(table), "last_scored_date": None, "train_days": 0, "prob_up": {}}
     if not len(table):
         entry["error"] = "T 에 알던 값이 없음"
         return entry
-    with contextlib.closing(_snapshot(table)) as snap:
-        first = datetime.date.fromisoformat(min(table["date"]))
-        days, day = [], first
-        while day < x:
+    train_table = table[table["available_at"] <= t0]
+    if not len(train_table):
+        entry["error"] = "학습 기준 시각(T0)에 알던 값이 없음"
+        return entry
+    with contextlib.closing(_snapshot(train_table)) as snap:
+        days, day = [], datetime.date.fromisoformat(min(train_table["date"]))
+        while day < t0.date():
             if is_business_day(day):
                 days.append(day)
             day += datetime.timedelta(days=1)
-        label_list = labels.make_labels(snap, source, code, days, t)
-    outcomes = {lb.date: OUTCOME[lb.direction] for lb in label_list if lb.status == labels.READY and lb.date < x}
+        label_list = labels.make_labels(snap, source, code, days, t0)
+    outcomes = {lb.date: OUTCOME[lb.direction] for lb in label_list if lb.status == labels.READY}
     train = sorted(outcomes)
     known = [d for d in train if outcomes[d] is not None]
     entry["train_days"] = len(known)
-    entry["last_outcome_date"] = known[-1].isoformat() if known else None
+    entry["last_scored_date"] = known[-1].isoformat() if known else None  # 오름·내림인 마지막 학습 정답
     for name in names:
         model = PREDICTORS[name]
         try:
@@ -118,7 +143,8 @@ def predict_target(conn, source, code, x, t, names):
 
 def build_record(conn, x, t, now, names, commit, targets=TARGETS):
     record = {"x": x.isoformat(), "t": t.isoformat(), "run_at": now.astimezone(KST).isoformat(),
-              "kstock_commit": commit, "predictors": [PREDICTORS[n].name for n in names]}
+              "kstock_commit": commit, "predictors": [PREDICTORS[n].name for n in names],
+              "train_cutoff": month_cutoff(x).isoformat()}
     if now > datetime.datetime.combine(x, DEADLINE_TIME, tzinfo=KST):
         record.update(status="미실행", reason="08:50 KST 까지 시작하지 못함", targets={})
         return record
