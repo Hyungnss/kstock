@@ -59,7 +59,7 @@ def test_push_rejected_is_not_retried(origin, tmp_path):
     write_db(ours, b"v1")
     records_git.commit_and_push(ours, "first")
     other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
+    subprocess.run(["git", "clone", "-q", "-b", "main", str(origin), str(other)], check=True)
     (other / "note.txt").write_text("x", encoding="utf-8")
     run_git(other, "add", "note.txt")
     run_git(other, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "other")
