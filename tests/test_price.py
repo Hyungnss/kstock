@@ -92,6 +92,24 @@ def test_eval_report_price_uses_only_train_months():
     label_list += [labels.Label(d, "005930", labels.READY, labels.UP, 12_000, 12_000, 10_000, 0.2, 0.2) for d in feb]
     scored = eval_report.run_price("datagokr_stock", "005930", label_list, min_train=5)
     assert set(scored) == set(feb) and {(s["open"], s["high"]) for s in scored.values()} == {(10_100, 10_100)}
+    assert all(s["recent_vol"] == pytest.approx(0.01) for s in scored.values())  # 진단용 변동성도 1월(T0 까지) 갭률만
     lines = eval_report.price_section(scored, n_boot=100)
+    assert "80% 구간 적중 진단: 연도별" in lines and "| 2026 | 5 | 0.0000 |" in lines
     assert any(line.startswith("| 갭 0 | 5 |") for line in lines)
     assert "| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |" in lines
+
+
+def test_coverage_by_year_and_volatility():
+    days = [datetime.date(2025, 12, 17) + datetime.timedelta(days=i) for i in range(30)]  # 15일·15일
+    scored = {}
+    for i, d in enumerate(days):  # 변동성 세 단계 × 10일. 적중: 낮음 10/10, 중간 8/10, 높음 5/10
+        level = i // 10
+        scored[d] = {"recent_vol": (level + 1) / 1000, "in_interval": (i % 10) < (10, 8, 5)[level]}
+    years = eval_report.coverage_by_year(scored)
+    dec = [d for d in days if d.year == 2025]
+    assert [(y, n) for y, n, _ in years] == [(2025, len(dec)), (2026, 30 - len(dec))]
+    assert years[0][2] == pytest.approx(sum(scored[d]["in_interval"] for d in dec) / len(dec))
+    rows = eval_report.coverage_by_volatility(scored)
+    assert [(name, n, r) for name, _, _, n, r in rows] == [("낮음", 10, 1.0), ("중간", 10, 0.8), ("높음", 10, 0.5)]
+    assert rows[0][1] == 0.001 and rows[-1][2] == 0.003
+    assert eval_report.coverage_by_volatility({d: {"recent_vol": 0.01, "in_interval": True} for d in days}) == []
