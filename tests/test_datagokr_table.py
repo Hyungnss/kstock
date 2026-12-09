@@ -105,3 +105,20 @@ def test_usable_at_blocks_values_after_t():
     assert len(usable_at(table, t.replace(hour=12, minute=59))) == 1
     with pytest.raises(ValueError):
         usable_at(table, datetime.datetime(2026, 12, 7, 13))  # 시간대 없는 시각은 거부
+
+
+def kst13(y, m, d):
+    return datetime.datetime(y, m, d, 13, 0, tzinfo=KST)
+
+
+def test_2027_year_boundary_and_holidays():
+    # 12-31 연말 휴장, 1-1 신정, 1-2·3 주말 → 2027-01-04(월) 13:00. 이제 예외 없이 나온다.
+    assert datagokr_available_at(datetime.date(2026, 12, 30)) == kst13(2027, 1, 4)
+    # 설: 02-06~08(토~월) + 대체공휴일 02-09(화) → 금요일 값은 02-10(수)에 공개
+    assert datagokr_available_at(datetime.date(2027, 2, 5)) == kst13(2027, 2, 10)
+    assert next_business_day(datetime.date(2027, 2, 5)) == datetime.date(2027, 2, 10)
+    # 추석: 09-14~16(화~목) → 월요일 값은 09-17(금)에 공개
+    assert datagokr_available_at(datetime.date(2027, 9, 13)) == kst13(2027, 9, 17)
+    # 확실하지 않은 05-03(노동절 대체): 공개 시각만 늦게, 거래일 달력은 그대로
+    assert datagokr_available_at(datetime.date(2027, 4, 30)) == kst13(2027, 5, 4)
+    assert next_business_day(datetime.date(2027, 4, 30)) == datetime.date(2027, 5, 3)
