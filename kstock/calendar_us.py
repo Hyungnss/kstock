@@ -5,6 +5,8 @@
   2024: NYSE Group 2024·2025·2026 휴장·조기 마감 발표(2023-11) (https://ir.theice.com/press/news-details/2023/NYSE-Group-Announces-2024-2025-and-2026-Holiday-and-Early-Closings-Calendar/default.aspx),
   2025: NYSE Group 2025·2026·2027 발표(2024) (https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx),
   2026: ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf),
+  2027: NYSE Holidays & Trading Hours 페이지(2026-12-09 확인). 06-18·07-05·12-24 는 토·일 공휴일의 대체 휴장,
+  조기 마감은 11-26(추수감사절 다음 날) 하나. 2028-01-01(토)은 대체 휴장이 없어 2027-12-31 은 열린다(페이지 각주 2),
   2025-01-09 카터 전 대통령 국장일 휴장: ICE 발표
   (https://ir.theice.com/press/news-details/2024/The-New-York-Stock-Exchange-Will-Close-Markets-on-January-9-to-Honor-the-Passing-of-Former-President-Jimmy-Carter-on-National-Day-of-Mourning/default.aspx).
 - 시각은 zoneinfo 로 바꾼다. 고정된 시차를 쓰지 않는다.
@@ -28,11 +30,13 @@ NYSE_HOLIDAYS = {
     2024: ("01-01", "01-15", "02-19", "03-29", "05-27", "06-19", "07-04", "09-02", "11-28", "12-25"),
     2025: ("01-01", "01-09", "01-20", "02-17", "04-18", "05-26", "06-19", "07-04", "09-01", "11-27", "12-25"),
     2026: ("01-01", "01-19", "02-16", "04-03", "05-25", "06-19", "07-03", "09-07", "11-26", "12-25"),
+    2027: ("01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05", "09-06", "11-25", "12-24"),
 }
 NYSE_EARLY_CLOSES = {  # 13:00 ET 조기 마감
     2024: ("07-03", "11-29", "12-24"),
     2025: ("07-03", "11-28", "12-24"),
     2026: ("11-27", "12-24"),
+    2027: ("11-26",),
 }
 
 

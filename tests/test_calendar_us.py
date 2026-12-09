@@ -59,3 +59,10 @@ def test_us_calendar_and_errors():
         is_us_trading_day(D(max(NYSE_HOLIDAYS) + 1, 3, 2))
     with pytest.raises(ValueError, match="한국 거래일이 아닙니다"):
         overnight(D(2026, 9, 24))
+
+
+def test_2027_observed_holidays_and_early_close():
+    for day in (D(2027, 6, 18), D(2027, 7, 5), D(2027, 12, 24)):  # 토·일 공휴일의 대체 휴장
+        assert not is_us_trading_day(day)
+    assert is_us_trading_day(D(2027, 12, 31))  # 2028-01-01(토)은 대체 휴장 없음
+    assert us_session(D(2027, 11, 26)).early_close and not us_session(D(2027, 11, 24)).early_close
