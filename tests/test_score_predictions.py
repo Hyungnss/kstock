@@ -13,7 +13,7 @@ from kstock import store  # noqa: E402
 from kstock.availability import KST, datagokr_available_at  # noqa: E402
 
 PREV, X = datetime.date(2026, 12, 8), datetime.date(2026, 12, 9)
-BEFORE = "2026-12-10T09:00+09:00"  # 12-09 값은 12-10 13:00 공개 → 아직 대기
+BEFORE = "2026-12-10T08:30+09:00"  # 12-09 값은 12-10 13:00 공개 → 아직 대기. 12-10 은 08:50 전
 AFTER = "2026-12-10T14:00+09:00"
 
 
@@ -66,7 +66,7 @@ def test_pending_then_scored_without_touching_prediction(tmp_path, capsys):
     original = pred.read_bytes()
     assert run(tmp_path, BEFORE) == 0 and not score.exists()  # 대기 → 다음에 다시 봄
     assert run(tmp_path, AFTER) == 0
-    assert capsys.readouterr().out.splitlines() == ["채점 0, 대기 1, 이미 있음 0", "채점 1, 대기 0, 이미 있음 0"]
+    assert capsys.readouterr().out.splitlines() == ["채점 0, 대기 1, 이미 있음 0, 기록 없어 미실행 0", "채점 1, 대기 0, 이미 있음 0, 기록 없어 미실행 1"]  # 12-10
     s = json.loads(score.read_text(encoding="utf-8"))
     assert s["status"] == "채점" and s["prediction_file"] == "predictions/2026/2026-12-09.json"
     t = s["targets"]
@@ -117,3 +117,17 @@ def test_cumulative_holds_judgement_before_120_days(tmp_path):
     assert abs(c["전체"]["hit_rate"] - 89 / 119) < 1e-12 and c["전체"]["n"] == 119
     write_score(tmp_path, days[120], hit=True)
     assert sp.cumulative(tmp_path)["기준 A"]["전체"]["verdict"] == "판단 가능"
+
+
+def test_days_without_prediction_are_filled_as_not_run(tmp_path):
+    pred, _ = setup(tmp_path)  # 12-09 기록만 있음
+    # 12-10(목) 08:50 전: 채울 날 없음. 12-14(월) 09:00: 12-10, 12-11, 12-14 가 빠짐(12-12·13 은 주말)
+    assert sp.missing_days(tmp_path / "rec", datetime.datetime(2026, 12, 10, 8, 49, tzinfo=KST)) == []
+    assert run(tmp_path, "2026-12-14T09:00+09:00") == 0
+    scores = tmp_path / "rec" / "scores" / "2026"
+    assert sorted(p.name for p in scores.glob("*.json")) == ["2026-12-09.json", "2026-12-10.json", "2026-12-11.json", "2026-12-14.json"]
+    s = json.loads((scores / "2026-12-11.json").read_text(encoding="utf-8"))
+    assert s["status"] == "미실행" and s["prediction_file"] is None
+    assert sorted(p.name for p in pred.parent.glob("*.json")) == ["2026-12-09.json"]  # 예측 기록은 만들지 않음
+    assert run(tmp_path, "2026-12-14T09:30+09:00") == 0  # 다시 돌려도 덮어쓰지 않음
+    assert json.loads((scores / "2026-12-11.json").read_text(encoding="utf-8")) == s
