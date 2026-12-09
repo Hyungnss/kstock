@@ -70,6 +70,19 @@ def test_outcomes_follow_label_contract(tmp_path):
     conn.close()
 
 
+def test_price_failure_does_not_stop_report(tmp_path, monkeypatch):
+    db, out = tmp_path / "k.sqlite", tmp_path / "out" / "report.md"
+    make_db(db)
+
+    def boom(*args):
+        raise ValueError("시험용 실패")
+
+    monkeypatch.setattr(eval_report, "run_price", boom)
+    assert eval_report.main(["--db", str(db), "--out", str(out), "--now", NOW, "--n-boot", "200"]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "예측가 계산 못 함: ValueError: 시험용 실패" in text and "| 기준 A |" in text  # 방향 비교표는 그대로
+
+
 def test_bad_args(tmp_path):
     with pytest.raises(SystemExit):
         eval_report.parse_args(["--db", "x", "--out", "y", "--now", "2026-12-08T09:00"])  # 시간대 없음

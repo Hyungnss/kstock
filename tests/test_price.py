@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import eval_report  # noqa: E402
 from kstock import evaluate, labels  # noqa: E402
-from kstock.price import GapMedian, gaps_from_labels, price_from_gap, score_price, tick_size  # noqa: E402
+from kstock.price import (GapMedian, gaps_from_labels, limit_prices, price_from_gap, score_price,  # noqa: E402
+                          tick_size)
 
 OLD, NEW = datetime.date(2023, 1, 20), datetime.date(2023, 1, 25)  # 호가 단위 개편 전·당일
 
@@ -37,8 +38,15 @@ def test_price_stays_inside_daily_limit():
     assert price_from_gap(10_050, 0.5, NEW, "datagokr_stock", "005930") == 13_060  # 13,065 → 내림
     assert price_from_gap(10_050, -0.5, NEW, "datagokr_stock", "005930") == 7_040  # 7,035 → 10원 단위로 올림
     assert price_from_gap(10_050, 0.5, OLD, "datagokr_stock", "005930") == 13_050  # 50원 단위
-    assert price_from_gap(10_050, -0.5, OLD, "datagokr_stock", "005930") == 7_040  # 10원 단위로 올림
+    assert price_from_gap(10_050, -0.5, OLD, "datagokr_stock", "005930") == 7_050  # 폭 3,015 → 기준가 단위 50 으로 3,000
     assert price_from_gap(2_500, 0.5, NEW, "datagokr_index", "코스피") == 3_750.0  # 지수는 제한 없음
+
+
+def test_limit_prices_follow_krx_example():
+    """KRX 안내의 예: 기준가 9,980 → 9,980 × 0.3 = 2,994 → 10원 미만 절사 2,990 → 12,970 / 6,990."""
+    assert limit_prices(9_980, NEW, "KOSPI") == (6_990, 12_970)
+    assert limit_prices(10_050, OLD, "KOSPI") == (7_050, 13_050)  # 개편 전: 기준가 단위 50
+    assert limit_prices(1_990, NEW, "KOSPI") == (1_393, 2_585)  # 폭 597(단위 1), 2,587 → 그 가격대 단위 5 로 내림
 
 
 def test_gap_median_and_deciles():

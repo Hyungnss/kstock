@@ -205,7 +205,10 @@ def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
             lines += [f"## {code}", "", f"계산 못 함: {e}", ""]
             continue
         lines += target_section(code, label_list, results, n_boot)
-        lines += price_section(run_price(source, code, label_list, min_train), n_boot) + [""]
+        try:
+            lines += price_section(run_price(source, code, label_list, min_train), n_boot) + [""]
+        except Exception as e:  # 예측가가 실패해도 방향 비교표와 다른 대상은 계속 쓴다
+            lines += ["", f"예측가 계산 못 함: {type(e).__name__}: {e}", ""]
         written += 1
     return "\n".join(lines), written
 
