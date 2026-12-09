@@ -15,6 +15,9 @@
     쓴다). 그래서 어제까지 기록이 없으면 실행되지 않은 날이다. 예측 기록은 만들지 않는다.
 - 방향 판단: 기록에 direction 이 있으면 그것, 없으면 예측기별 규칙(기준 A 는 늘 '오름', 계획서 5-1),
   그 밖에는 확률 0.5 이상을 '오름'으로 본다(kstock.evaluate 와 같음).
+- 예측가: 기록에 price(갭률, 80% 아래·위)가 있고 라벨이 '완료'면(보합 포함) 그날 호가 단위로 가격을 만들어
+  실제 시가 대비 오차(%), 기준 '갭 0' 오차, 구간 적중을 price 에 쓴다(kstock.price.score_price).
+- price_summary(): 예측가 누적 MAE(갭 0 과 함께)·80% 구간 적중 비율(브리핑용). 120 거래일 전이면 '판단 보류'.
 - cumulative(): 지금까지의 누적 적중률·Brier (브리핑용). 채점한 거래일이 120일 전이면 '판단 보류'.
 - calibration(): 예측기별 보정 표(kstock.evaluate.calibration_table, 채점 파일의 prob_up·direction). 브리핑용.
 - 채점 파일에는 정답 값에서 나온 방향이 들어가므로 화면에는 개수만 낸다.
@@ -31,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from kstock import evaluate, labels  # noqa: E402
+from kstock import evaluate, labels, price  # noqa: E402
 from kstock.availability import KST, is_business_day  # noqa: E402
 
 SOURCES = {"코스피": "datagokr_index", "코스닥": "datagokr_index", "005930": "datagokr_stock",
@@ -78,6 +81,10 @@ def score_target(conn, code, x, entry, now):
     if label.status != labels.READY:
         return {"label_status": label.status, "reason": REASONS[label.status]}
     out = {"label_status": label.status, "direction": label.direction, "predictions": {}}
+    forecasts = {n: f for n, f in (entry.get("price") or {}).items() if f is not None}
+    if forecasts:
+        out["price"] = {n: price.score_price(label, (f["gap"], f["low"], f["high"]), source, code)
+                        for n, f in forecasts.items()}
     outcome = OUTCOME[label.direction]
     for name, prob in entry.get("prob_up", {}).items():
         if prob is None:
@@ -191,6 +198,24 @@ def cumulative(records_dir, min_days=MIN_DAYS):
                          "verdict": HELD if len(a["days"]) < min_days else OK}
                    for key, a in by_key.items()}
             for name, by_key in pooled.items()}
+
+
+def price_summary(records_dir, min_days=MIN_DAYS):
+    """예측가 누적. 돌려주는 값: {예측기: {"days", "n", "mae", "base_mae", "coverage", "verdict"}} (모든 대상 합침)."""
+    pooled = {}
+    for path in sorted((records_dir / "scores").glob("*/*.json")):
+        score = json.loads(path.read_text(encoding="utf-8"))
+        for target in score.get("targets", {}).values():
+            for name, s in (target.get("price") or {}).items():
+                acc = pooled.setdefault(name, {"days": set(), "err": [], "base": [], "inside": []})
+                acc["days"].add(score["x"])
+                acc["err"].append(s["abs_err_pct"])
+                acc["base"].append(s["base_abs_err_pct"])
+                acc["inside"].append(s["in_interval"])
+    return {name: {"days": len(a["days"]), "n": len(a["err"]), "mae": sum(a["err"]) / len(a["err"]),
+                   "base_mae": sum(a["base"]) / len(a["base"]), "coverage": sum(a["inside"]) / len(a["inside"]),
+                   "verdict": HELD if len(a["days"]) < min_days else OK}
+            for name, a in pooled.items()}
 
 
 def calibration(records_dir, min_days=MIN_DAYS, bins=10):

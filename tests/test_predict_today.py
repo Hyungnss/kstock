@@ -73,13 +73,18 @@ def test_values_after_t_are_not_used(tmp_path, capsys):
     assert later["last_input_date"] == "2026-12-08" and later["input_sha256"] != entry["input_sha256"]
     assert later["train_days"] == entry["train_days"] + 2  # 11-02·11-03. 12월 정답은 여전히 학습에 없음
     assert later["last_scored_date"] == "2026-11-27"
+    # 전날(12-08) 종가는 T 에는 공개 전이라 없고, 14:00 이면 있다. 예측가 갭률은 학습(T0)이 같으므로 T 와 다르지 않다
+    assert entry["prev_close"] is None and later["prev_close"] is not None
+    assert set(entry["price"]["기준 A"]) == {"gap", "low", "high"}
+    assert entry["price"]["기준 A"]["low"] <= entry["price"]["기준 A"]["gap"] <= entry["price"]["기준 A"]["high"]
 
 
 def test_same_probability_as_walk_forward(tmp_path):
     """모든 값을 일찍 받은 DB 에서, 날마다의 예측 확률이 과거 검증(walk_forward, embargo=1)과 같아야 한다."""
     import sqlite3
     from kstock import labels
-    from kstock.walkforward import AlwaysUp, walk_forward
+    from kstock.price import GapMedian, gaps_from_labels
+    from kstock.walkforward import AlwaysUp, monthly_splits, walk_forward
 
     days = [d for d in (datetime.date(2026, 8, 3) + datetime.timedelta(days=i) for i in range(129))
             if is_business_day(d)]
@@ -87,10 +92,13 @@ def test_same_probability_as_walk_forward(tmp_path):
         store.save_prices(conn, "datagokr_stock", rows(days), datetime.datetime(2026, 8, 1, tzinfo=KST))
     with sqlite3.connect(tmp_path / "w.sqlite") as conn:
         late = datetime.datetime(2026, 12, 31, tzinfo=KST)
-        outcomes = {lb.date: predict_today.OUTCOME[lb.direction]
-                    for lb in labels.make_labels(conn, "datagokr_stock", "005930", days, late)
-                    if lb.status == labels.READY}
+        label_list = labels.make_labels(conn, "datagokr_stock", "005930", days, late)
+        outcomes = {lb.date: predict_today.OUTCOME[lb.direction] for lb in label_list if lb.status == labels.READY}
         expected = walk_forward(days, outcomes, AlwaysUp, min_train=1, embargo=1)
+        gaps, expected_price = gaps_from_labels(label_list), {}
+        for split in monthly_splits(days, min_train=1, embargo=1):  # 예측가도 같은 학습 구간
+            expected_price.update(GapMedian().fit(split.train, {d: gaps[d] for d in split.train if d in gaps})
+                                  .predict(split.test))
         checked = 0
         for x in days:
             if x not in expected:
@@ -98,6 +106,7 @@ def test_same_probability_as_walk_forward(tmp_path):
             t = datetime.datetime.combine(x, predict_today.T_TIME, tzinfo=KST)
             got = predict_today.predict_target(conn, "datagokr_stock", "005930", x, t, ["A"])
             assert got["prob_up"]["기준 A"] == expected[x], x
+            assert tuple(got["price"]["기준 A"].values()) == expected_price[x], x
             checked += 1
     assert checked >= 60  # 9·10·11·12월 날마다
 

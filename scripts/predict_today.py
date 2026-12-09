@@ -13,6 +13,9 @@
   train_cutoff 로 두고, T 에 손에 있던 행 가운데 available_at <= T0 인 것만으로 라벨을 now=T0 으로 만들어 fit 한다.
   그러면 지난달 마지막 거래일의 정답(T0 날 13:00 공개)은 빠져 과거 검증의 embargo=1 과 같아진다.
   같은 달 안에서는 날마다 같은 학습이 되므로, 달이 바뀌는 날만 다시 학습하는 것과 결과가 같다.
+- 예측가(계획서 2장): 같은 학습(T0 까지의 완료 라벨 갭률)으로 PRICE_PREDICTORS 의 (갭률, 80% 아래, 위)를
+  price 에 남긴다. 전날 종가는 보통 T 에 아직 없으므로(다음 날 13:00 공개) 가격은 채점 때 만든다.
+  T 에 전날 종가가 손에 있으면 prev_close 에 남긴다(브리핑이 원 단위로 쓴다). 없으면 None.
 - 입력 요약: 대상별로 T 에 손에 있던 행을 날짜 순으로 sha256 한 값(input_sha256)을 남긴다(계획서 4-6).
 - 기록(계획서 4-6, 고칠 수 없음): <out-dir>/predictions/YYYY/X.json 새 파일 하나. 이미 있으면 덮어쓰지 않고 실패(종료 코드 1).
   채점(다음 날 결과)은 나중에 scores/ 에 따로 붙인다.
@@ -35,12 +38,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from kstock import labels, store  # noqa: E402
-from kstock.availability import KST, is_business_day, usable_at  # noqa: E402
+from kstock.availability import KST, is_business_day, previous_business_day, usable_at  # noqa: E402
+from kstock.price import GapMedian, gaps_from_labels  # noqa: E402
 from kstock.walkforward import AlwaysUp  # noqa: E402
 
 TARGETS = (("datagokr_index", "코스피"), ("datagokr_index", "코스닥"), ("datagokr_stock", "005930"),
            ("datagokr_stock", "000660"), ("datagokr_stock", "042700"))
 PREDICTORS = {"A": AlwaysUp}  # 모델·기준 D 는 여기에 더한다. fit(train, outcomes) / predict(dates) / name
+PRICE_PREDICTORS = {"A": GapMedian}  # 예측가. fit(train, gaps) / predict(dates) -> (갭률, 아래, 위)
 T_TIME = datetime.time(7, 40)
 DEADLINE_TIME = datetime.time(8, 50)
 OUTCOME = {labels.UP: 1, labels.DOWN: 0, labels.FLAT: None}
@@ -111,10 +116,14 @@ def predict_target(conn, source, code, x, t, names, t0=None):
     t0 = t0 or month_cutoff(x)
     table = known_at(conn, source, code, t)
     entry = {"last_input_date": max(table["date"]) if len(table) else None,
-             "input_sha256": input_sha256(table), "last_scored_date": None, "train_days": 0, "prob_up": {}}
+             "input_sha256": input_sha256(table), "last_scored_date": None, "train_days": 0, "prob_up": {},
+             "price": {}, "prev_close": None}
     if not len(table):
         entry["error"] = "T 에 알던 값이 없음"
         return entry
+    prev = table[table["date"] == previous_business_day(x).isoformat()]
+    if len(prev):
+        entry["prev_close"] = float(prev["close"].iloc[0])
     train_table = table[table["available_at"] <= t0]
     if not len(train_table):
         entry["error"] = "학습 기준 시각(T0)에 알던 값이 없음"
@@ -138,6 +147,15 @@ def predict_target(conn, source, code, x, t, names, t0=None):
         except ValueError as e:  # 학습할 정답이 없음 등
             entry["prob_up"][model.name] = None
             entry.setdefault("error", str(e))
+    gaps = gaps_from_labels(label_list)
+    for name in (n for n in names if n in PRICE_PREDICTORS):
+        model = PRICE_PREDICTORS[name]
+        try:
+            gap, low, high = model().fit(sorted(gaps), gaps).predict([x])[x]
+            entry["price"][model.name] = {"gap": gap, "low": low, "high": high}
+        except ValueError as e:  # 학습할 갭률이 없음 등
+            entry["price"][model.name] = None
+            entry.setdefault("price_error", str(e))
     return entry
 
 

@@ -39,10 +39,11 @@ def prediction(status="예측"):
            "kstock_commit": "abc123", "predictors": ["기준 A", "모델"], "status": status, "targets": {}}
     if status == "예측":
         rec["targets"] = {
-            "005930": {"prob_up": {"기준 A": 0.4, "모델": 0.4}, "last_outcome_date": "2026-12-07"},
-            "000660": {"prob_up": {"기준 A": 0.6}},
+            "005930": {"prob_up": {"기준 A": 0.4, "모델": 0.4}, "last_outcome_date": "2026-12-07",
+                       "price": {"기준 A": {"gap": 0.05, "low": 0.0, "high": 0.2}}},
+            "000660": {"prob_up": {"기준 A": 0.6}, "price": {"기준 A": {"gap": 0.0, "low": -0.1, "high": 0.1}}},
             "042700": {"prob_up": {"기준 A": 0.6}},
-            "코스피": {"prob_up": {"기준 A": 0.6}},
+            "코스피": {"prob_up": {"기준 A": 0.6}, "price": {"기준 A": {"gap": 0.01, "low": 0.005, "high": 0.02}}},
             "코스닥": {"prob_up": {"기준 A": None}, "error": "T 에 알던 값이 없음"}}
     else:
         rec["reason"] = "08:50 KST 까지 시작하지 못함"
@@ -79,6 +80,14 @@ def test_pending_then_scored_without_touching_prediction(tmp_path, capsys):
     assert t["코스피"]["direction"] == "보합" and t["코스피"]["predictions"]["기준 A"]["hit"] is None
     assert t["코스닥"]["label_status"] == "없음"  # 값이 없는 대상
     assert pred.read_bytes() == original  # 예측 기록은 그대로
+    # 예측가: 전날 종가 100 → 105(1원 단위), 구간 100~120, 실제 시가 110. 확인 필요(000660)는 채점하지 않음
+    assert t["005930"]["price"]["기준 A"] == {"open": 105, "low": 100, "high": 120, "abs_err_pct": 5 / 110 * 100,
+                                             "base_abs_err_pct": 10 / 110 * 100, "in_interval": True}
+    assert t["코스피"]["price"]["기준 A"]["open"] == 101.0 and t["코스피"]["price"]["기준 A"]["in_interval"] is False
+    assert "price" not in t["000660"]
+    summary = sp.price_summary(tmp_path / "rec")["기준 A"]
+    assert (summary["days"], summary["n"], summary["coverage"], summary["verdict"]) == (1, 2, 0.5, "판단 보류")
+    assert summary["mae"] == (5 / 110 * 100 + 1.0) / 2 and summary["base_mae"] == (10 / 110 * 100 + 0.0) / 2
 
 
 def test_existing_score_is_never_overwritten(tmp_path):
