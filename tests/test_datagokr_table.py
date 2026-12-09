@@ -132,3 +132,17 @@ def test_2027_year_boundary_and_holidays():
     # 확실하지 않은 05-03(노동절 대체): 공개 시각만 늦게, 거래일 달력은 그대로
     assert datagokr_available_at(datetime.date(2027, 4, 30)) == kst13(2027, 5, 4)
     assert next_business_day(datetime.date(2027, 4, 30)) == datetime.date(2027, 5, 3)
+
+
+@pytest.mark.parametrize("day,released", [
+    (datetime.date(2020, 1, 23), datetime.date(2020, 1, 28)),  # 설 01-24~26 + 대체 01-27
+    (datetime.date(2020, 8, 14), datetime.date(2020, 8, 18)),  # 08-17 임시공휴일
+    (datetime.date(2021, 10, 1), datetime.date(2021, 10, 5)),  # 개천절 대체 10-04
+    (datetime.date(2021, 9, 17), datetime.date(2021, 9, 23)),  # 추석 09-20~22
+    (datetime.date(2022, 10, 7), datetime.date(2022, 10, 11)),  # 한글날 대체 10-10
+    (datetime.date(2022, 12, 29), datetime.date(2023, 1, 2)),  # 12-30 연말 휴장, 해 넘김
+    (datetime.date(2023, 1, 20), datetime.date(2023, 1, 25)),  # 설 01-21~23 + 대체 01-24
+    (datetime.date(2023, 9, 27), datetime.date(2023, 10, 4)),  # 추석 09-28~29, 10-02 임시공휴일, 10-03
+])
+def test_2020_2023_holiday_boundaries(day, released):
+    assert datagokr_available_at(day) == datetime.datetime.combine(released, datetime.time(13, 0), tzinfo=KST)

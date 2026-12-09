@@ -66,3 +66,10 @@ def test_2027_observed_holidays_and_early_close():
         assert not is_us_trading_day(day)
     assert is_us_trading_day(D(2027, 12, 31))  # 2028-01-01(토)은 대체 휴장 없음
     assert us_session(D(2027, 11, 26)).early_close and not us_session(D(2027, 11, 24)).early_close
+
+
+def test_2020_2023_nyse():
+    assert is_us_trading_day(D(2021, 6, 18)) and not is_us_trading_day(D(2022, 6, 20))  # Juneteenth 는 2022 부터
+    assert is_us_trading_day(D(2021, 12, 31))  # 2022-01-01(토)은 대체 휴장 없음
+    assert not is_us_trading_day(D(2020, 7, 3)) and not is_us_trading_day(D(2023, 1, 2))  # 대체 휴장
+    assert us_session(D(2020, 12, 24)).early_close and us_session(D(2023, 7, 3)).early_close

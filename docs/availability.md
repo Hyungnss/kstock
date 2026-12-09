@@ -47,7 +47,7 @@
 
 `kstock/availability.py` 의 `KRX_HOLIDAYS` 가 KRX 휴장일(주말 제외) 목록이다. 공휴일만이 아니라 연말 휴장(12-31), 근로자의 날, 선거일, 임시공휴일까지 합친 쪽(더 늦은 쪽)을 쓴다.
 
-- 들어 있는 해: 2024~2027. 목록이 없는 해의 날짜가 들어오면(다음 영업일을 찾다가 넘어가는 경우 포함) 예외를 낸다. 2027-12-30 이후 값은 2028년 목록을 넣어야 계산된다.
+- 들어 있는 해: 2020~2027(금융위원회 API 가 2020-01-01 부터 자료를 준다). 목록이 없는 해의 날짜가 들어오면(다음 영업일을 찾다가 넘어가는 경우 포함) 예외를 낸다. 2027-12-30 이후 값은 2028년 목록을 넣어야 계산된다.
 - **2027 은 KRX 공식 안내 전에 만든 목록이다(공식 안내 나오면 다시 확인).** 관공서의 공휴일에 관한 규정(대체공휴일 포함), 한국천문연구원 2027 국경일·공휴일 표(https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027, 스스로 "공식 발표 자료가 아님"이라 적음), 연말 휴장(12-31)으로 맞췄다. 지정된 임시공휴일·선거일은 없다. 새로 공휴일이 된 노동절(05-01 토)·제헌절(07-17 토)의 대체공휴일 05-03·07-19 는 `UNCERTAIN_CLOSED` 에 둔다. 두 날은 2027 월력요항(우주항공청, 2026-06-29 발표) 보도에도 대체공휴일로 나온다: 헤럴드경제 https://biz.heraldcorp.com/article/10791105, 서울경제 영문 https://en.sedaily.com/news/2026/06/29/south-korea-to-have-119-holidays-in-2027-under-five-day. 월력요항 원문과 KRX 안내는 아직 확인하지 못했다.
 - `KRX_HOLIDAYS` 에는 확인한 휴장일만 둔다(나중에 거래일 달력으로도 쓴다). 확실하지 않은 날은 `UNCERTAIN_CLOSED` 에 따로 두고 **공개 시각 계산에서만** 휴장으로 친다. 틀려도 공개 시각이 늦게 나올 뿐 미래 정보가 섞이지 않는다. 지금은 2027-05-03, 2027-07-19 두 날이다.
 - 2026-09-28 은 거래일로 확인함. 추석 연휴(9/24~26)가 토요일과 겹쳐도 설·추석은 대체공휴일이 생기지 않고(관공서의 공휴일에 관한 규정 제3조), 임시공휴일 지정도 없었다(위키트리 2026-09-24 https://www.wikitree.co.kr/articles/1161815). 그날 장 마감 기사가 있다(머니투데이 2026-09-28 https://www.mt.co.kr/stock/2026/09/28/2026092816042917604).
@@ -56,11 +56,16 @@
   - 2025-06-03 대통령 선거일 휴장: 비즈워치 2025-05-20 (https://news.bizwatch.co.kr/article/market/2025/05/20/0006)
   - 2025-12-31 연말 휴장: 한국경제 2025-12-18 (https://www.hankyung.com/article/2025121825891)
   - 2026-06-03 지방선거일, 2026-07-17 제헌절(2026년부터 공휴일) 휴장: 비즈워치 2026-05-20 (https://news.bizwatch.co.kr/article/market/2026/05/20/0023)
+- 2020~2023 은 그해의 대체공휴일 범위(2021-08 국경일로 확대, 2023-05 부처님오신날·성탄절로 확대)를 따랐고, 불규칙한 날은 아래 보도로 확인했다. 설·추석·고정 공휴일은 날마다 보도를 달지 않았다.
+  - 2020: 부처님오신날·근로자의 날 휴장 뉴스핌 2020-04-30 (https://m.newspim.com/news/view/20200429000735), 04-15 총선 이데일리 2020-04-01 (https://edaily.co.kr/News/Read?mediaCodeNo=257&newsId=02430486625731856), 08-17 임시공휴일 이뉴스투데이 2020-08-16 (https://www.enewstoday.co.kr/news/articleView.html?idxno=1407836), 12-31 연말 휴장 이투데이 2020-12-31 (https://www.etoday.co.kr/news/view/1979484)
+  - 2021: 08-16·10-04·10-11 대체공휴일 비즈워치 2021-08-04 (https://news.bizwatch.co.kr/article/market/2021/08/04/0014), 12-31 연말 휴장 비즈워치 2021-12-20 (https://news.bizwatch.co.kr/article/market/2021/12/20/0008)
+  - 2022: 03-09 대선·06-01 지방선거 아시아경제 2022-02-10 (https://www.asiae.co.kr/en/article/2022021011090337764), 09-09·09-12 추석 비즈워치 2022-09-07 (https://news.bizwatch.co.kr/article/market/2022/09/07/0042), 10-10 한글날 대체 국제뉴스 2022-10-07 (https://www.gukjenews.com/news/articleView.html?idxno=2566504, 거래소 공지가 아닌 해설 기사), 12-30 연말 휴장 파이낸셜뉴스 2022-12-15 (https://www.fnnews.com/news/202212151630345260)
+  - 2023: 05-29 부처님오신날 대체 파이낸셜뉴스 2023-05-15 (https://www.fnnews.com/news/202305151105022252), 10-02 임시공휴일 블록미디어 2023-09-25 (https://www.blockmedia.co.kr/archives/376760), 12-29 연말 휴장 경향신문 2023-12-14 (https://www.khan.co.kr/article/202312141411001)
 - 해마다 12월에 KRX 가 내는 다음 해 휴장일 안내로 그 해를 통째로 넣고, 연중 임시공휴일·선거일이 생기면 더한다.
 
 ### 미국 휴장일과 밤사이 범위
 
-- `kstock/calendar_us.py` 의 `NYSE_HOLIDAYS`·`NYSE_EARLY_CLOSES`(13:00 ET 조기 마감)가 2024~2027 NYSE 달력이다. 2027 은 NYSE 페이지(2026-12-09 확인): 휴장 1/1, 1/18, 2/15, 3/26, 5/31, 6/18, 7/5, 9/6, 11/25, 12/24, 조기 마감 11/26. 목록이 없는 해면 예외를 낸다.
+- `kstock/calendar_us.py` 의 `NYSE_HOLIDAYS`·`NYSE_EARLY_CLOSES`(13:00 ET 조기 마감)가 2020~2027 NYSE 달력이다. 2020~2023 은 그해 NYSE Group 발표(주소는 `kstock/calendar_us.py`). Juneteenth 는 2022-06-20 이 첫 휴장이고 2021-06-18 은 열렸다. 2027 은 NYSE 페이지(2026-12-09 확인): 휴장 1/1, 1/18, 2/15, 3/26, 5/31, 6/18, 7/5, 9/6, 11/25, 12/24, 조기 마감 11/26. 목록이 없는 해면 예외를 낸다.
   - 출처: NYSE Holidays & Trading Hours (https://www.nyse.com/markets/hours-calendars), ICE NYSE 2026 Yearly Trading Calendar (https://www.nyse.com/publicdocs/nyse/ICE_NYSE_2026_Yearly_Trading_Calendar.pdf). 지금 NYSE 페이지는 2026~2028 만 보여 주므로, 2024·2025 는 그해 달력을 낸 NYSE Group 발표(ICE 보도자료, 주소는 `kstock/calendar_us.py`)를 출처로 둔다. 2025-01-09(카터 전 대통령 국장일) 임시 휴장은 ICE 발표.
 - 미 국채 금리(재무부)는 채권시장 달력을 따라 NYSE 와 다르다. 예: 2026-11-11 재향군인의 날은 NYSE 는 열리고 재무부 값은 없다.
 - **세션 마감 ≠ 자료 공개.** `overnight` 은 장이 끝났는지만 본다. 그 세션 자료를 T 에 쓸 수 있는지는 위 표의 출처별 시각(available_at)이 정한다.
