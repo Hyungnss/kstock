@@ -143,3 +143,19 @@ def test_start_option_fills_from_given_day(tmp_path):
                     "--now", "2026-12-10T09:00+09:00", "--start", "2026-12-07"]) == 0
     assert sorted(p.name for p in (tmp_path / "rec" / "scores" / "2026").glob("*.json")) == [
         "2026-12-07.json", "2026-12-08.json"]  # 12-09 는 아직 대기
+
+
+def test_calibration_from_score_files(tmp_path):
+    days = [datetime.date(2026, 1, 1) + datetime.timedelta(days=i) for i in range(10)]
+    for i, day in enumerate(days):  # 0.65 구간 7번(오름 4), 0.55 구간 3번(오름 3). 보합 하루는 뺌
+        prob = 0.65 if i < 7 else 0.55
+        write_score(tmp_path, day, hit=(i % 7 < 4) if i < 7 else True, prob=prob)
+        path = tmp_path / "scores" / "2026" / f"{day.isoformat()}.json"
+        s = json.loads(path.read_text(encoding="utf-8"))
+        s["targets"]["005930"]["direction"] = "오름" if s["targets"]["005930"]["predictions"]["기준 A"]["hit"] else "내림"
+        path.write_text(json.dumps(s), encoding="utf-8")
+    write_score(tmp_path, datetime.date(2026, 1, 20), hit=None)  # 보합(direction 없음)
+    c = sp.calibration(tmp_path)["기준 A"]
+    assert c["days"] == 10 and c["verdict"] == "판단 보류"
+    assert [(round(b["lo"], 1), b["n"]) for b in c["bins"]] == [(0.6, 7), (0.5, 3)]  # 예측 많은 순
+    assert abs(c["bins"][0]["actual_rate"] - 4 / 7) < 1e-12 and c["bins"][1]["actual_rate"] == 1

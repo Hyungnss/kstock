@@ -16,6 +16,7 @@
 - 방향 판단: 기록에 direction 이 있으면 그것, 없으면 예측기별 규칙(기준 A 는 늘 '오름', 계획서 5-1),
   그 밖에는 확률 0.5 이상을 '오름'으로 본다(kstock.evaluate 와 같음).
 - cumulative(): 지금까지의 누적 적중률·Brier (브리핑용). 채점한 거래일이 120일 전이면 '판단 보류'.
+- calibration(): 예측기별 보정 표(kstock.evaluate.calibration_table, 채점 파일의 prob_up·direction). 브리핑용.
 - 채점 파일에는 정답 값에서 나온 방향이 들어가므로 화면에는 개수만 낸다.
 """
 
@@ -30,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from kstock import labels  # noqa: E402
+from kstock import evaluate, labels  # noqa: E402
 from kstock.availability import KST, is_business_day  # noqa: E402
 
 SOURCES = {"코스피": "datagokr_index", "코스닥": "datagokr_index", "005930": "datagokr_stock",
@@ -190,6 +191,34 @@ def cumulative(records_dir, min_days=MIN_DAYS):
                          "verdict": HELD if len(a["days"]) < min_days else OK}
                    for key, a in by_key.items()}
             for name, by_key in pooled.items()}
+
+
+def calibration(records_dir, min_days=MIN_DAYS, bins=10):
+    """예측기별 보정 표. 돌려주는 값: {예측기: {"days", "verdict", "bins"}}.
+
+    bins 는 calibration_table 의 구간(lo, hi, n, mean_prob, actual_rate)을 예측 수가 많은 순으로 놓은 목록.
+    채점에서 뺀 날(보합, 확인 필요·없음, 예측 없음)은 넣지 않는다. 모든 대상을 한데 모은다.
+    """
+    probs, outcomes = {}, {}
+    for path in sorted((records_dir / "scores").glob("*/*.json")):
+        score = json.loads(path.read_text(encoding="utf-8"))
+        for code, target in score.get("targets", {}).items():
+            outcome = OUTCOME.get(target.get("direction"))
+            if outcome is None:
+                continue
+            for name, p in target.get("predictions", {}).items():
+                if p.get("prob_up") is None or p.get("hit") is None:
+                    continue
+                key = (score["x"], code)
+                probs.setdefault(name, {})[key] = p["prob_up"]
+                outcomes.setdefault(name, {})[key] = outcome
+    result = {}
+    for name, by_key in probs.items():
+        days = len({x for x, _ in by_key})
+        table = evaluate.calibration_table(by_key, outcomes[name], bins=bins)
+        result[name] = {"days": days, "verdict": HELD if days < min_days else OK,
+                        "bins": sorted(table, key=lambda r: (-r["n"], r["lo"]))}
+    return result
 
 
 def main(argv=None):
