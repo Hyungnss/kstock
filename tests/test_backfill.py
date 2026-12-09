@@ -93,9 +93,9 @@ def test_failed_target_still_commits_and_exits_1(repos, capsys):
 
 def test_years_without_holiday_list_stop_before_any_call(repos, capsys):
     calls = []
-    code, text = run(repos[1], capsys, lambda u, t: calls.append(u), begin="", end="",
+    code, text = run(repos[1], capsys, lambda u, t: calls.append(u), begin="2019-12-30", end="",
                      treasury=lambda u, t: calls.append(u))
-    assert code == 2 and calls == [] and "KRX 휴장일 목록이 없는 해가 있습니다: [2020, 2021, 2022, 2023]" in text
+    assert code == 2 and calls == [] and "KRX 휴장일 목록이 없는 해가 있습니다: [2019]" in text
 
 
 
