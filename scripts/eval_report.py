@@ -110,6 +110,16 @@ def _fmt(x):
     return "-" if x is None else f"{x:.4f}"
 
 
+def gap_up_line(outcomes):
+    """시가 갭 오른 날 비율(보합 제외). 기준 A(늘 오름)의 적중률은 50% 가 아니라 이 값과 견줘 읽는다."""
+    up = sum(1 for v in outcomes.values() if v == 1)
+    n = sum(1 for v in outcomes.values() if v is not None)
+    rate = f"{up / n:.4f}" if n else "-"
+    return (f"시가 갭 오른 날 비율(보합 제외): {rate} ({up}/{n}일). 기준 A 는 늘 '오름'이라 적중률이 곧 이 비율이다"
+            "(예측한 날만 세므로 조금 다를 수 있음). 기준 A 의 적중률은 50% 가 아니라 이 값과 비교해야 하며, "
+            "50% 를 넘는다고 실력이 있다는 뜻이 아니다.")
+
+
 def target_section(code, label_list, results, n_boot):
     outcomes = to_outcomes(label_list)
     c = status_counts(label_list)
@@ -117,6 +127,7 @@ def target_section(code, label_list, results, n_boot):
              f"영업일 {len(label_list)}일: 완료 {c[labels.READY]}(보합 {c['보합']}), 확인 필요 {c[labels.CHECK]}, "
              f"없음 {c[labels.MISSING]}, 대기 {c[labels.PENDING]} → 정답 없음 "
              f"{c[labels.CHECK] + c[labels.MISSING] + c[labels.PENDING]}일", "",
+             gap_up_line(outcomes), "",
              "| 예측기 | 예측일 | 채점일 | Brier | 적중률 |", "|---|---|---|---|---|"]
     for _, (name, probs, directions) in results.items():
         scored = [d for d in probs if outcomes.get(d) is not None]
@@ -146,6 +157,8 @@ def target_section(code, label_list, results, n_boot):
 def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
     lines = ["# 1단계 비교표", "", f"- 라벨 시점: {now.isoformat()}",
              f"- 예측기: {', '.join(PREDICTORS[n].name for n in names)} (매월 재학습 walk-forward, 최소 학습 {min_train}일)",
+             "- 정답: 시가가 전날 종가보다 높은지(오름)·낮은지(내림) = 시가 갭 방향(계획서 2장 1차 목표). "
+             "종가끼리 비교한 오른 날 비율과 다르다",
              "- Brier 는 낮을수록 좋음. 보합·정답 없는 날은 채점에서 뺌",
              "- 동전 던지기(늘 0.5)는 짝 비교의 틀 확인용이다. 비교할 방법으로 보지 않는다", ""]
     written = 0

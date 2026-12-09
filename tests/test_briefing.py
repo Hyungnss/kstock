@@ -29,9 +29,9 @@ def test_full_briefing():
     text = build_briefing("2026-12-09", PREDICTION, SCORE, CUMULATIVE, CALIBRATION)
     assert text.splitlines() == [
         "*kstock 아침 브리핑* 2026-12-09(수)",
-        "기준선: 기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 오른 날의 비율)",
-        "• 코스피: 오를 확률 53.4%(오름)",
-        "• 005930: 오를 확률 61%(오름)",
+        "기준선: 기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 시가가 전날 종가보다 높았던 날의 비율)",
+        "• 코스피: 시가가 전날 종가보다 높을 확률 53.4%(오름)",
+        "• 005930: 시가가 전날 종가보다 높을 확률 61%(오름)",
         "• 042700: 수집 실패",
         US_MARKET,
         "지금까지 (기준 A): 적중률 67%, Brier 0.219, 38/120 거래일 → 판단 보류",
@@ -51,12 +51,12 @@ def test_judgement_after_120_days_and_two_predictors():
     cum = {"기준 A": {"전체": {"days": 120, "n": 600, "hit_rate": 0.55, "brier": 0.24, "verdict": "판단 가능"}}}
     cal = {"기준 A": dict(CALIBRATION["기준 A"], days=120, verdict="판단 가능")}
     text = build_briefing("2026-12-09", pred, None, cum, cal)
-    assert "• 코스피: 오를 확률 기준 A 42%(오름) · 모델 50.0%(내림)" in text  # 기준 A 는 늘 오름, 50% 근처는 소수
+    assert "• 코스피: 시가가 전날 종가보다 높을 확률 기준 A 42%(오름) · 모델 50.0%(내림)" in text  # 기준 A 는 늘 오름, 50% 근처는 소수
     assert "• 005930: 예측 없음 (학습 기준 시각(T0)에 알던 값이 없음)" in text  # 수집 실패와 구분
     cal_line = next(line for line in text.splitlines() if line.startswith("보정 (기준 A)"))
     assert cal_line.endswith("실제 50% 오름")  # 120 거래일이면 판단 보류를 붙이지 않음
     assert "보정 (모델): 채점된 날 없음 → 판단 보류" in text
-    assert "기준선: 기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 오른 날의 비율), 모델" in text
+    assert "기준선: 기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 시가가 전날 종가보다 높았던 날의 비율), 모델" in text
     assert "지금까지 (기준 A): 적중률 55%, Brier 0.240, 120/120 거래일 → 판단 가능" in text
     assert "지금까지 (모델): 채점된 날 없음 → 판단 보류" in text
     assert "최근 채점: 아직 없음" in text

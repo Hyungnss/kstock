@@ -6,8 +6,8 @@
 - cumulative: score_predictions.cumulative() 결과 {예측기: {대상 또는 '전체': {...}}}. 없으면 None.
 - calibration: score_predictions.calibration() 결과 {예측기: {"days", "verdict", "bins"}}. 없으면 None.
 
-브리핑 내용: 대상별 '오를 확률'과 예측기의 판단(오름·내림), 기준선 이름, 지금까지 적중률과 Brier,
-보정 상태(예측이 많은 구간 두 개의 실제 오른 비율), 최근 채점 결과, 밤사이 미국 시장·기준 D 는 출처가
+브리핑 내용: 대상별 '시가가 전날 종가보다 높을 확률'(계획서 2장 1차 목표, 시가 갭 방향)과 예측기의 판단(오름·내림), 기준선 이름, 지금까지 적중률과 Brier,
+보정 상태(예측이 많은 구간 두 개에서 실제로 시가가 높았던 비율), 최근 채점 결과, 밤사이 미국 시장·기준 D 는 출처가
 정해질 때까지 '미국 시세 출처 미정' 한 줄, '참고 정보이며 투자 판단은 본인' 문구.
 120 거래일 전이면 적중률·보정 줄에 '판단 보류'를 붙인다. 미실행·수집 실패인 날은 그 사실만 쓴다.
 """
@@ -17,7 +17,8 @@ import datetime
 WEEKDAYS = "월화수목금토일"
 DISCLAIMER = "참고 정보이며 투자 판단은 본인이 합니다."
 US_MARKET = "밤사이 미국 시장·기준 D: 미국 시세 출처 미정"
-BASELINES = {"기준 A": "기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 오른 날의 비율)"}
+PROB_LABEL = "시가가 전날 종가보다 높을 확률"
+BASELINES = {"기준 A": "기준 A(늘 '오름'으로 판단, 확률은 학습 기간에 시가가 전날 종가보다 높았던 날의 비율)"}
 ALWAYS_UP = frozenset({"기준 A"})  # score_predictions.ALWAYS_UP 과 같아야 한다
 FAILED = "수집 실패"
 NO_INPUT = "T 에 알던 값이 없음"  # predict_today 의 수집 실패 표시
@@ -69,7 +70,7 @@ def _prob_lines(prediction):
             p = probs.get(n)
             text = "-" if p is None else f"{_pct(p)}({_call(n, p, entry)})"
             parts.append(text if len(names) == 1 else f"{n} {text}")
-        lines.append((code, "오를 확률 " + " · ".join(parts)))
+        lines.append((code, f"{PROB_LABEL} " + " · ".join(parts)))
     return lines
 
 
