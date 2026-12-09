@@ -224,7 +224,8 @@ class DataGoKrClient:
 def to_price_table(items, kind):
     """API 항목을 표준 표로 바꾼다. 값은 수정하지 않은 원주가 그대로다.
 
-    base_price = clpr - vs (그날의 기준가). vs 가 없거나 빈 값이면 NaN(저장할 때 NULL).
+    base_price = clpr - vs (그날의 기준가). vs 가 없거나 빈 값이거나 숫자가 아니면(예: '-') 그 행의 base_price 만
+    NaN(저장할 때 NULL)이고 나머지 변환은 그대로 한다.
     """
     rows = []
     for item in items:
@@ -248,6 +249,7 @@ def to_price_table(items, kind):
 
 def _base_price(item):
     vs = item.get("vs")
-    if vs is None or str(vs).strip() == "":
+    try:
+        return float(pd.to_numeric(item["clpr"]) - pd.to_numeric(vs))
+    except (ValueError, TypeError):  # None, 빈 값(NaN 이 됨), '-' 등
         return float("nan")
-    return float(pd.to_numeric(item["clpr"]) - pd.to_numeric(vs))

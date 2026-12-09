@@ -64,7 +64,7 @@ NAMES = [page([{"idxNm": "코스피", "clpr": PRICES[3]}, {"idxNm": "코스피 2
 def test_summary_has_no_values_or_key(capsys):
     responses = [page([item("코스피", "20261201"), item("코스피", "20261207", mkp="0")]),
                  page([item("코스닥", "20261202", clpr="", extra=False)]),
-                 page([item("005930", "20261203"), item("0059300", "20261203")]),  # 부분 일치는 빠짐
+                 page([{**item("005930", "20261203"), "vs": "0"}, item("0059300", "20261203")]),  # 부분 일치는 빠짐
                  page([{k: v for k, v in item("000660", "20261204").items() if k != "trqu"}]),
                  page([]), *NAMES]
     code, text, urls = run(responses, capsys)
@@ -74,7 +74,8 @@ def test_summary_has_no_values_or_key(capsys):
     assert_clean(text)
     assert "[코스피] 결과 00, 호출 1회" in text and "행 2개, 날짜 20261201 ~ 20261207" in text
     assert "mkp 0/빈 값 1행, clpr 0/빈 값 0행" in text
-    assert "mkp 0/빈 값 0행, clpr 0/빈 값 1행" in text and "vs 없음, fltRt 없음" in text
+    assert "mkp 0/빈 값 0행, clpr 0/빈 값 1행" in text and "vs 없음, fltRt 없음, vs = 0 0행" in text
+    assert "vs 있음, fltRt 있음, vs = 0 1행" in text  # 005930 (부분 일치 행은 세지 않음)
     assert "필드: basDt, clpr, fltRt, hipr, idxNm, lopr, mkp, trqu, vs" in text
     assert "vs 뜻: 종가-vs=전날 종가 0/1행" in text
     assert "빠진 필드: trqu" in text and "[000660] 결과 변환 실패" in text

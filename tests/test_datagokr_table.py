@@ -38,6 +38,8 @@ def test_base_price_missing_vs_is_nan():
     assert datagokr.to_price_table([row], "stock")["base_price"].isna().all()
     del row["vs"]
     assert datagokr.to_price_table([row], "stock")["base_price"].isna().all()
+    dash = datagokr.to_price_table([{**items("stock.json")[0], "vs": "-"}], "stock")  # 숫자가 아닌 vs
+    assert dash["base_price"].isna().all() and (dash.iloc[0]["open"], dash.iloc[0]["close"]) == (1000, 1100)
 
 
 def test_index_table():
