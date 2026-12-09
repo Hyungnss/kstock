@@ -1,6 +1,7 @@
 """과거 자료를 받아 기록 저장소(kstock-records)의 data/kstock.sqlite 에 이어서 넣고 새 커밋 하나로 push 한다.
 
     python scripts/backfill.py --repo records [--begin 2020-01-02] [--end 마지막 공개일]
+    python scripts/backfill.py --repo records --last-business-days 10 --skip-holiday   # 매일 수집
 
 - 대상: 코스피, 코스닥, 005930, 000660, 042700(금융위원회 API), 미 국채 금리(재무부 XML). 덮어쓰지 않기는 store 그대로.
 - kstock-records 의 워크플로가 이 저장소를 고정 커밋으로 받아 돌린다. --repo 는 기록 저장소 checkout 폴더,
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import records_git  # noqa: E402
 from kstock import store  # noqa: E402
-from kstock.availability import KRX_HOLIDAYS, KST, last_published_day  # noqa: E402
+from kstock.availability import KRX_HOLIDAYS, KST, is_business_day, last_published_day  # noqa: E402
 from kstock.sources import datagokr, treasury  # noqa: E402
 
 DEFAULT_BEGIN = datetime.date(2020, 1, 2)  # 금융위원회 API 가 주는 첫 해
@@ -37,7 +38,25 @@ def parse_args(argv):
     parser.add_argument("--repo", type=Path, required=True, help="기록 저장소 git 폴더")
     parser.add_argument("--begin", type=_date, default=DEFAULT_BEGIN, help="시작일 YYYY-MM-DD (기본 2020-01-02)")
     parser.add_argument("--end", type=_date, default=None, help="끝일 YYYY-MM-DD (기본: 마지막 공개일)")
-    return parser.parse_args(argv)
+    parser.add_argument("--last-business-days", type=int, default=None, metavar="N",
+                        help="끝일까지 최근 N 영업일만 받는다(--begin 무시). 매일 수집용")
+    parser.add_argument("--skip-holiday", action="store_true",
+                        help="오늘(KST)이 KRX 휴장일이면 아무것도 하지 않고 성공(0)으로 끝낸다")
+    args = parser.parse_args(argv)
+    if args.last_business_days is not None and args.last_business_days < 1:
+        parser.error("--last-business-days 는 1 이상이어야 합니다.")
+    return args
+
+
+def business_days_back(end, n):
+    """end 를 포함해 거꾸로 센 n 번째 KRX 영업일(end 가 휴장일이면 그 전 영업일부터 센다)."""
+    day, found = end, 0
+    while True:
+        if is_business_day(day):
+            found += 1
+            if found == n:
+                return day
+        day -= datetime.timedelta(days=1)
 
 
 def _date(text):
@@ -121,7 +140,12 @@ def format_result(name, r):
 def main(argv=None, client=None, treasury_transport=None, now=None, sleep=time.sleep):
     args = parse_args(argv)
     now = now or datetime.datetime.now(KST)
+    if args.skip_holiday and not is_business_day(now.date()):
+        print(f"오늘({now.date()})은 KRX 휴장일이라 하지 않습니다.")
+        return 0
     begin, end = args.begin or DEFAULT_BEGIN, args.end or last_published_day(now)
+    if args.last_business_days:
+        begin = business_days_back(end, args.last_business_days)
     try:
         check_range(begin, end)
         client = client or datagokr.DataGoKrClient()
