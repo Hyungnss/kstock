@@ -1,12 +1,19 @@
-"""내 PC 에서만 여는 대시보드 웹 페이지. 표준 라이브러리 http.server 만 쓰고 127.0.0.1 에만 묶는다.
+"""내 PC 에서만 여는 증권 앱 모양 대시보드. 표준 라이브러리 http.server 만 쓰고 127.0.0.1 에만 묶는다.
 
-    python scripts/local_dashboard.py --records <kstock-records 클론> [--port 8765] [--pull]
+    python scripts/local_dashboard.py --records <kstock-records 클론> [--port 8765] [--pull] [--cache .cache]
 
+- 화면: 위쪽 시세 띠(품목 5개의 최근 종가, 전일 대비, 다음 거래일 예측), 품목 화면(일봉 캔들·거래량 차트,
+  기간 버튼·휠 확대·끌어 이동, 십자선 툴팁, 예상 시가와 80% 구간 겹쳐 그리기, 다음 거래일 칸, 요약 카드,
+  최근 예측과 실제 표), 비교표·브리핑(/reports, /file/<경로>).
+- 예측은 두 출처를 나눠 보여 준다: 실제 기록(predictions/)과 과거 재현(실제 기록이 시작되기 전 날짜에 기준 A2 를
+  walk-forward 로 다시 계산한 값, local_dashboard_data.backtest). 과거 재현은 시작할 때 한 번 계산해 기록 저장소 밖
+  캐시 폴더(--cache, 기본: 실행 폴더의 .cache)에 둔다.
 - 요청마다 기록 파일(predictions/, scores/, reports/, data/kstock.sqlite)을 다시 읽는다. 새로고침하면 최신.
+  (과거 재현은 시작할 때 값. DB 가 바뀌면 다시 시작하면 새로 계산한다.)
 - 기록 저장소에는 아무것도 쓰지 않는다. DB 는 읽기 전용으로 연다. --pull 이면 시작할 때와 '새로 받기' 버튼에서
   git pull --ff-only 만 돌린다.
-- 외부 CDN·폰트·스크립트 없음. 그래프는 인라인 SVG.
-- 페이지: / (오늘 예측 카드, 누적 성적, 품목·파일 목록), /target/<코드> (예측·채점 이력과 그래프), /file/<경로> (비교표·브리핑).
+- 외부 CDN·폰트·라이브러리 없음. 차트는 dashboard_assets/app.js(직접 작성, canvas). 스크립트는 응답마다 새 nonce 를
+  붙인 인라인 스크립트 하나뿐이고, 데이터는 그 안에 JSON 으로 넣는다(<, >, &, U+2028·2029 는 \\u 이스케이프).
 """
 
 import argparse
@@ -16,7 +23,7 @@ import html
 import http.server
 import json
 import os
-import sqlite3
+import secrets
 import subprocess
 import sys
 import threading
@@ -27,159 +34,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import dashboard  # noqa: E402
-import score_predictions  # noqa: E402
-from kstock import labels  # noqa: E402
-from kstock.availability import KST, is_business_day, previous_business_day  # noqa: E402
-from kstock.briefing import DISCLAIMER, PROB_LABEL  # noqa: E402
+import local_dashboard_data as data  # noqa: E402
+from kstock.availability import KST  # noqa: E402
+from kstock.briefing import DISCLAIMER  # noqa: E402
 
-NAMES = {"코스피": "KOSPI", "코스닥": "KOSDAQ", "005930": "삼성전자", "000660": "SK하이닉스", "042700": "한미반도체"}
-COLORS = ("#2a6fdb", "#d9822b", "#3a9d5d")
-STYLE = ("body{font-family:sans-serif;margin:24px;max-width:1200px}table{border-collapse:collapse;margin:8px 0}"
-         "td,th{border:1px solid #ccc;padding:4px 8px;text-align:right}th{background:#f3f3f3}"
-         ".cards{display:flex;flex-wrap:wrap;gap:12px}.card{border:1px solid #ccc;border-radius:6px;padding:8px 12px}"
-         "pre{white-space:pre-wrap;background:#f7f7f7;padding:12px}")
+ASSETS = Path(__file__).resolve().parent / "dashboard_assets"
+NAMES = data.NAMES
 e = html.escape
-
-
-def label(code):
-    name = NAMES.get(code)
-    return f"{code} {name}" if name else code
-
-
-def _pct(p, digits=1):
-    return "-" if p is None else f"{p * 100:.{digits}f}%"
-
-
-def _gap(g):
-    return "-" if g is None else dashboard._gap(g)
-
-
-def _db(records):
-    path = records / "data" / "kstock.sqlite"
-    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) if path.exists() else None
-
-
-def _prev_close(conn, code, x, entry):
-    """기록의 전날 종가, 없으면 DB 의 전 거래일 종가(공개된 뒤에만 있음). 모르면 None."""
-    if entry.get("prev_close") is not None or conn is None:
-        return entry.get("prev_close")
-    row = labels._row(conn, score_predictions.SOURCES.get(code, ""), code, previous_business_day(x))
-    return row[1] if row and row[1] else None
-
-
-def table(head, rows):
-    out = "<table><tr>" + "".join(f"<th>{e(h)}</th>" for h in head) + "</tr>"
-    return out + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows) + "</table>"
-
-
-def today_cards(records, conn, x):
-    head = f"<h2>오늘 예측 {e(dashboard._day(x))}</h2>"
-    if not is_business_day(x):
-        return head + "<p>KRX 휴장일이라 예측하지 않습니다.</p>"
-    record = dashboard._load(records / "predictions" / f"{x.year:04d}" / f"{x.isoformat()}.json")
-    if record is None:
-        return head + "<p>예측 기록 없음 (미실행 또는 아직 실행 전)</p>"
-    if record.get("status") != "예측":
-        return head + f"<p>{e(record.get('status', ''))}: {e(record.get('reason', ''))}</p>"
-    cards = []
-    for code, entry in record.get("targets", {}).items():
-        prev = _prev_close(conn, code, x, entry)
-        rows = []
-        for n in record.get("predictors", []):
-            f = (entry.get("price") or {}).get(n)
-            won = lambda g: dashboard._price(x, code, prev, g) or "-"  # noqa: E731
-            if f is None:
-                rows.append([e(n), _pct(entry.get("prob_up", {}).get(n)), "-", "-", "-"])
-                continue
-            interval = f"{_gap(f['low'])} ~ {_gap(f['high'])}" + (f" ({won(f['low'])} ~ {won(f['high'])})" if prev else "")
-            rows.append([e(n), _pct(entry.get("prob_up", {}).get(n)), _gap(f["gap"]), e(won(f["gap"])), e(interval)])
-        cards.append(f"<div class='card'><h3><a href='/target/{urllib.parse.quote(code)}'>{e(label(code))}</a></h3>"
-                     + table(["예측기", PROB_LABEL, "예상 갭", "예상 시가", "80% 구간"], rows) + "</div>")
-    return head + f"<p>T {e(record.get('t', '-'))}. 예상 시가는 전날 종가가 공개된 뒤에만 나옵니다.</p>" \
-        f"<div class='cards'>{''.join(cards)}</div>"
-
-
-def history(records, conn, code, now):
-    """품목의 모든 예측·채점 이력. [{x, status, probs, direction, gap, price}] 날짜순."""
-    days = {}
-    for kind in ("predictions", "scores"):
-        for path in sorted((records / kind).glob("*/*.json")):
-            days.setdefault(path.stem, {})[kind] = json.loads(path.read_text(encoding="utf-8"))
-    out = []
-    for x, d in sorted(days.items()):
-        pred, score = d.get("predictions") or {}, d.get("scores") or {}
-        entry = pred.get("targets", {}).get(code, {})
-        target = score.get("targets", {}).get(code, {})
-        if pred.get("status") == "예측" and not entry:
-            continue
-        status = score.get("status") or pred.get("status")
-        gap = None
-        if conn is not None and status in ("예측", "채점"):
-            lb = labels.make_label(conn, score_predictions.SOURCES.get(code, ""), code, datetime.date.fromisoformat(x), now)
-            gap = lb.gap_rate if lb else None
-        probs = entry.get("prob_up") or {n: q.get("prob_up") for n, q in target.get("predictions", {}).items()}
-        out.append({"x": x, "status": status, "probs": probs, "gap": gap,
-                    "direction": target.get("direction") or target.get("label_status") or ("대기" if status == "예측" else status),
-                    "price": target.get("price") or {}})
-    return out
-
-
-def chart(rows, names):
-    """확률 선(예측기별)과 실제 방향 점(오름 1, 내림 0). 인라인 SVG."""
-    w, h, pad = 900, 220, 30
-    if not rows:
-        return ""
-    step = (w - 2 * pad) / max(len(rows) - 1, 1)
-    xy = lambda i, v: (pad + i * step, h - pad - v * (h - 2 * pad))  # noqa: E731
-    parts = [f"<line x1='{pad}' x2='{w - pad}' y1='{xy(0, .5)[1]}' y2='{xy(0, .5)[1]}' stroke='#bbb' stroke-dasharray='4'/>"]
-    for k, n in enumerate(names):
-        pts = " ".join("%.1f,%.1f" % xy(i, r["probs"][n]) for i, r in enumerate(rows) if r["probs"].get(n) is not None)
-        parts.append(f"<polyline fill='none' stroke='{COLORS[k % 3]}' stroke-width='2' points='{pts}'/>")
-    for i, r in enumerate(rows):
-        if r["direction"] in (labels.UP, labels.DOWN):
-            cx, cy = xy(i, 1 if r["direction"] == labels.UP else 0)
-            parts.append(f"<circle cx='{cx:.1f}' cy='{cy:.1f}' r='3' fill='#333'><title>{e(r['x'])} {e(r['direction'])}</title></circle>")
-    legend = " · ".join(f"<span style='color:{COLORS[k % 3]}'>━ {e(n)}</span>" for k, n in enumerate(names))
-    return (f"<p>{legend} · ● 실제(위 오름, 아래 내림) · 점선 50%</p>"
-            f"<svg width='{w}' height='{h}' role='img' aria-label='확률과 실제'>{''.join(parts)}</svg>")
-
-
-def target_page(records, conn, code, now):
-    rows = history(records, conn, code, now)
-    names = sorted({n for r in rows for n in r["probs"]})
-    body = []
-    for r in reversed(rows):
-        err = " / ".join(f"{n} {s['abs_err_pct']:.2f}%" for n, s in r["price"].items()) or "-"
-        inside = " / ".join(f"{n} {'안' if s['in_interval'] else '밖'}" for n, s in r["price"].items()) or "-"
-        body.append([e(dashboard._day(datetime.date.fromisoformat(r["x"])))]
-                    + [_pct(r["probs"].get(n)) for n in names] + [e(r["direction"] or "-"), _gap(r["gap"]), e(err), e(inside)])
-    return (f"<h1>{e(label(code))}</h1><p><a href='/'>← 처음</a></p>{chart(rows, names)}"
-            + table(["날짜", *names, "실제 방향", "실제 갭", "예측가 오차", "80% 구간"], body))
-
-
-def cumulative(records, min_days):
-    cum = score_predictions.cumulative(records, min_days)
-    price = {}
-    for path in sorted((records / "scores").glob("*/*.json")):
-        for code, t in json.loads(path.read_text(encoding="utf-8")).get("targets", {}).items():
-            for n, s in (t.get("price") or {}).items():
-                acc = price.setdefault((code, n), [0, 0.0, 0.0, 0])
-                acc[0] += 1
-                acc[1] += s["abs_err_pct"]
-                acc[2] += s["base_abs_err_pct"]
-                acc[3] += s["in_interval"]
-    keys = sorted({(c, n) for n, by in cum.items() for c in by if c != "전체"} | set(price))
-    rows = []
-    for code, n in keys:
-        c, p = cum.get(n, {}).get(code), price.get((code, n))
-        rows.append([e(label(code)), e(n), str(c["days"]) if c else "-", _pct(c and c["hit_rate"]),
-                     f"{c['brier']:.3f}" if c else "-", f"{p[1] / p[0]:.2f}% ({p[2] / p[0]:.2f}%)" if p else "-",
-                     _pct(p and p[3] / p[0]), e(c["verdict"] if c else score_predictions.HELD)])
-    if not rows:
-        return "<h2>누적 성적</h2><p>채점된 날이 아직 없습니다.</p>"
-    return "<h2>누적 성적</h2>" + table(["품목", "예측기", "채점 거래일", "적중률", "Brier", "예측가 MAE (갭 0)",
-                                       "80% 구간 적중", f"판단({min_days}일 기준)"], rows)
 
 
 def report_files(records):
@@ -187,20 +48,67 @@ def report_files(records):
         sorted((records / "reports" / "briefings").glob("briefing-*.md"), reverse=True)
 
 
-def index_page(records, conn, now, min_days, pull, message=""):
+def script_json(value):
+    """인라인 <script> 안에 넣어도 깨지지 않는 JSON. </script>, <!--, & 와 줄 구분 문자를 \\u 로 바꾼다."""
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    for ch in ("<", ">", "&", "\u2028", "\u2029"):
+        text = text.replace(ch, f"\\u{ord(ch):04x}")
+    return text
+
+
+def reports_html(records):
     evals, briefs = report_files(records)
-    links = lambda found: "".join(  # noqa: E731
-        f"<li><a href='/file/{urllib.parse.quote(p.relative_to(records).as_posix())}'>{e(p.name)}</a></li>" for p in found)
-    button = "<form method='post' action='/pull'><button>새로 받기 (git pull)</button></form>" if pull else ""
-    return (f"<h1>kstock 대시보드</h1>{button}<p>{e(message)}</p>{today_cards(records, conn, now.date())}"
-            + cumulative(records, min_days)
-            + "<h2>품목별 이력</h2><ul>" + "".join(
-                f"<li><a href='/target/{urllib.parse.quote(c)}'>{e(label(c))}</a></li>" for c in NAMES) + "</ul>"
-            + f"<h2>비교표</h2><ul>{links(evals) or '<li>없음</li>'}</ul><h2>브리핑</h2><ul>{links(briefs) or '<li>없음</li>'}</ul>")
+
+    def links(found):
+        items = "".join(f"<li><a href='/file/{urllib.parse.quote(p.relative_to(records).as_posix())}'>{e(p.name)}</a></li>"
+                        for p in found)
+        return f"<ul class='files'>{items or '<li>없음</li>'}</ul>"
+    return (f"<div class='panel full'><h2>비교표 (reports/eval-*.md)</h2>{links(evals)}</div>"
+            f"<div class='panel full'><h2>브리핑 (reports/briefings)</h2>{links(briefs)}</div>")
+
+
+def page(body, payload, nonce, pull, message, active, wide):
+    button = "<form method='post' action='/pull'><button>새로 받기</button></form>" if pull else ""
+    nav = "".join(f"<a href='{href}'{' class=on' if active == key else ''}>{label}</a>"
+                  for key, href, label in (("chart", "/", "시세"), ("reports", "/reports", "비교표·브리핑")))
+    css = (ASSETS / "app.css").read_text(encoding="utf-8")
+    js = (ASSETS / "app.js").read_text(encoding="utf-8")
+    return ("<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>kstock</title>"
+            f"<style>{css}</style></head><body><header class='top'><a class='brand' href='/'>kstock</a>"
+            f"<nav>{nav}</nav><span class='msg'>{e(message)}</span>{button}</header>"
+            f"<div id='ticker' class='ticker'></div><main id='main'{' class=wide' if wide else ''}>{body}</main>"
+            f"<footer>{e(DISCLAIMER)} 과거 재현은 실제로 그날 낸 예측이 아니라 지금의 규칙으로 다시 계산한 값입니다.</footer>"
+            f"<script nonce='{nonce}'>const DATA = {script_json(payload)};\n{js}</script></body></html>")
+
+
+def render(records, path, now, nonce, backtest=None, pull=False, message=""):
+    """(상태 코드, 본문 HTML). 파일은 비교표·브리핑 목록에 있는 것만 연다."""
+    path = urllib.parse.unquote(path)
+    files = {p.relative_to(records).as_posix() for found in report_files(records) for p in found}
+    conn = data.connect(records)
+    try:
+        payload = {"ticker": data.ticker(records, conn, now, backtest or {}), "target": None}
+        if path == "/" or (path.startswith("/target/") and path[8:] in NAMES):
+            code = path[8:] if path != "/" else data.TARGETS[0][1]
+            payload["target"] = data.target_data(records, conn, code, now, backtest or {})
+            body, active, wide = "", "chart", False
+        elif path == "/reports":
+            body, active, wide = reports_html(records), "reports", True
+        elif path.startswith("/file/") and path[6:] in files:
+            text = (records / path[6:]).read_text(encoding="utf-8")
+            body, active, wide = f"<div class='panel'><h2>{e(path[6:])}</h2><pre>{e(text)}</pre></div>", "reports", True
+        else:
+            return 404, "<p>없는 페이지입니다.</p>"
+    finally:
+        if conn is not None:
+            conn.close()
+    return 200, page(body, payload, nonce, pull, message, active, wide)
 
 
 PULL_TIMEOUT = 60  # 초. 네트워크나 인증 대기로 멈추지 않게 한다
-CSP = "default-src 'none'; style-src 'unsafe-inline'"  # 인라인 SVG·style 만 허용, 스크립트·외부 리소스 없음
+# 스크립트는 응답마다 새 nonce 를 붙인 인라인 하나만. 외부 리소스 없음
+CSP = "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:"
 
 
 def _kill_tree(proc):
@@ -234,42 +142,21 @@ def git_pull(records, cmd=None, timeout=PULL_TIMEOUT):
     return "새로 받기 완료" if code == 0 else f"새로 받기 실패 (종료 코드 {code})"
 
 
-def render(records, path, now, min_days=score_predictions.MIN_DAYS, pull=False, message=""):
-    """(상태 코드, 본문 HTML). 파일은 비교표·브리핑 목록에 있는 것만 연다."""
-    path = urllib.parse.unquote(path)
-    files = {p.relative_to(records).as_posix() for found in report_files(records) for p in found}
-    conn = _db(records)
-    try:
-        if path == "/":
-            body = index_page(records, conn, now, min_days, pull, message)
-        elif path.startswith("/target/") and path[8:] in NAMES:
-            body = target_page(records, conn, path[8:], now)
-        elif path.startswith("/file/") and path[6:] in files:
-            text = (records / path[6:]).read_text(encoding="utf-8")
-            body = f"<p><a href='/'>← 처음</a></p><h1>{e(path[6:])}</h1><pre>{e(text)}</pre>"
-        else:
-            return 404, "<p>없는 페이지입니다.</p>"
-    finally:
-        if conn is not None:
-            conn.close()
-    return 200, f"<!doctype html><meta charset='utf-8'><title>kstock</title><style>{STYLE}</style>{body}<p>{e(DISCLAIMER)}</p>"
-
-
-def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pull=False):
+def make_server(records, port, now=None, pull=False, backtest=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         message = ""
         lock = threading.Lock()  # 스레드 서버라 여러 요청이 message 를 함께 쓴다
 
-        def _send(self, status, body, headers=()):
-            data = body.encode("utf-8")
+        def _send(self, status, body, headers=(), nonce=None):
+            body = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", CSP.format(nonce=nonce or secrets.token_urlsafe(16)))
             for k, v in headers:
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(body)
 
         def _local(self):  # 다른 사이트가 이름을 바꿔 붙는 것(DNS rebinding)을 막는다
             return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
@@ -285,8 +172,10 @@ def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pu
                 return self._send(403, "")
             with Handler.lock:
                 msg, Handler.message = Handler.message, ""
-            self._send(*render(records, urllib.parse.urlsplit(self.path).path, now or datetime.datetime.now(KST),
-                               min_days, pull, msg))
+            nonce = secrets.token_urlsafe(16)  # 응답마다 새 값
+            status, body = render(records, urllib.parse.urlsplit(self.path).path, now or datetime.datetime.now(KST),
+                                  nonce, backtest, pull, msg)
+            self._send(status, body, nonce=nonce)
 
         def do_POST(self):
             if not self._local() or not self._same_origin() or not pull or self.path != "/pull":
@@ -310,10 +199,16 @@ def main(argv=None):
     parser.add_argument("--records", type=Path, required=True, help="kstock-records 클론 경로")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--pull", action="store_true", help="시작할 때와 '새로 받기' 버튼에서 git pull --ff-only")
+    parser.add_argument("--cache", type=Path, default=Path(".cache"), help="과거 재현 캐시 폴더(기록 저장소 밖)")
     args = parser.parse_args(argv)
     if args.pull:
         print(git_pull(args.records))
-    server = make_server(args.records, args.port, pull=args.pull)
+    try:
+        print("과거 재현을 준비합니다(처음에는 시간이 걸립니다)...")
+        backtest = data.load_backtest(args.records, args.cache, datetime.datetime.now(KST))
+    except ValueError as err:
+        parser.error(str(err))
+    server = make_server(args.records, args.port, pull=args.pull, backtest=backtest)
     print(f"http://127.0.0.1:{server.server_port}/ 에서 엽니다. 끝내려면 Ctrl+C.")
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
