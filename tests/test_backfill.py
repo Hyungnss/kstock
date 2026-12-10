@@ -84,6 +84,32 @@ def test_first_commit_then_continue_on_top(repos, capsys):
     assert run_git(origin, "rev-list", "--count", "main") == "2" and run_git(origin, "rev-parse", "main~1") == first
 
 
+def test_dashboard_in_same_commit(repos, capsys):
+    origin, records = repos
+    client = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": KEY}, transport=kr_transport(["20261201"]),
+                                     sleep=lambda s: None, now=lambda: NOW)
+    args = ["--repo", str(records), "--begin", "2026-11-02", "--end", "2026-12-04", "--dashboard"]
+    assert backfill.main(args, client=client, treasury_transport=treasury_transport, now=NOW, sleep=lambda s: None) == 0
+    files = run_git(origin, "ls-tree", "-r", "--name-only", "main").splitlines()
+    assert files == ["README.md", "data/kstock.sqlite"] and run_git(origin, "rev-list", "--count", "main") == "1"
+    assert "기준일: 2026-12-08(화)" in (records / "README.md").read_text(encoding="utf-8")
+    assert backfill.main(args, client=client, treasury_transport=treasury_transport, now=NOW, sleep=lambda s: None) == 0
+    assert run_git(origin, "rev-list", "--count", "main") == "1"  # 같은 날 다시: README 도 그대로라 커밋 없음
+    capsys.readouterr()
+
+
+def test_dashboard_failure_still_commits_data(repos, capsys, monkeypatch):
+    origin, records = repos
+    import dashboard
+    monkeypatch.setattr(dashboard, "build_dashboard", lambda *a: 1 / 0)
+    client = datagokr.DataGoKrClient(environ={"DATA_GO_KR_KEY": KEY}, transport=kr_transport(["20261201"]),
+                                     sleep=lambda s: None, now=lambda: NOW)
+    args = ["--repo", str(records), "--begin", "2026-11-02", "--end", "2026-12-04", "--dashboard"]
+    assert backfill.main(args, client=client, treasury_transport=treasury_transport, now=NOW, sleep=lambda s: None) == 0
+    assert "대시보드 갱신 실패: ZeroDivisionError" in capsys.readouterr().err
+    assert run_git(origin, "ls-tree", "-r", "--name-only", "main") == "data/kstock.sqlite"
+
+
 def test_failed_target_still_commits_and_exits_1(repos, capsys):
     origin, records = repos
     code, text = run(records, capsys, lambda u, t: "<broken")

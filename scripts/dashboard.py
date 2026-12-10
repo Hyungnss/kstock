@@ -171,7 +171,8 @@ def links_section(records_dir):
 
 def build_dashboard(records_dir, now, min_days=score_predictions.MIN_DAYS):
     now = now.astimezone(KST)
-    lines = ["# kstock 대시보드", "", f"갱신: {now.isoformat(timespec='minutes')}", "",
+    # 시각 대신 날짜만 쓴다: 같은 날 다시 돌려도 내용이 같으면 README 가 바뀌지 않아 빈 커밋이 생기지 않는다
+    lines = ["# kstock 대시보드", "", f"기준일: {_day(now.date())}", "",
              *today_section(records_dir, now.date()), "",
              *recent_section(records_dir), "",
              *cumulative_section(records_dir, min_days), "",
