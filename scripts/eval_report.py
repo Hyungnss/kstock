@@ -13,6 +13,8 @@
 - 예측가(계획서 2장): 기준 A(학습 구간 갭률 중앙값, 80% 구간 = 10%·90% 분위)를 같은 walk-forward 로 돌려
   MAE(%, 실제 시가 대비)를 기준 '갭 0'(전날 종가 그대로)과 짝 비교하고, 80% 구간 적중 비율을 본다.
   기준 'EWY 변화율'은 미국 시세 출처가 정해질 때까지 '미정'으로만 적는다.
+- 기준 A2(최근 60개 완료일, kstock.walkforward.RecentUp·price.RecentGapMedian)도 같은 walk-forward 로 돌린다.
+  학습 부족(완료일 60개 미만)인 달은 그 예측기만 건너뛰고 건너뛴 달 수를 적는다. 짝 비교는 첫 예측기(기본 A2)와 나머지.
   진단: 80% 구간 적중 비율을 연도별, 그리고 최근 변동성(학습 구간 마지막 RECENT_DAYS 개 갭률 절대값의 평균,
   즉 T0 까지 자료) 삼분위별로 나눠 보인다. 삼분위 경계는 채점한 날 전체에서 정한 것이라 나눠 보기 용도일 뿐이다.
 - 보고서에는 가격에서 나온 값이 들어가므로 파일로만 쓴다(비공개 저장소용). 화면에는 쓴 대상 수만 낸다.
@@ -31,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kstock import evaluate, labels, price  # noqa: E402
 from kstock.availability import KST, is_business_day  # noqa: E402
-from kstock.walkforward import AlwaysUp, monthly_splits, train_outcomes  # noqa: E402
+from kstock.walkforward import AlwaysUp, RecentUp, monthly_splits, train_outcomes  # noqa: E402
 
 TARGETS = (("datagokr_index", "코스피"), ("datagokr_index", "코스닥"), ("datagokr_stock", "005930"),
            ("datagokr_stock", "000660"), ("datagokr_stock", "042700"))
@@ -49,7 +51,8 @@ class CoinFlip:
         return {d: 0.5 for d in dates}
 
 
-PREDICTORS = {"A": AlwaysUp, "coin": CoinFlip}
+PREDICTORS = {"A": AlwaysUp, "A2": RecentUp, "coin": CoinFlip}
+PRICE_PREDICTORS = {"A": price.GapMedian, "A2": price.RecentGapMedian}  # 예측가. 짝 비교는 A2 - A
 OUTCOME = {labels.UP: 1, labels.DOWN: 0, labels.FLAT: None}
 RECENT_DAYS = 20  # 진단용 최근 변동성: 학습 구간 마지막 20개 갭률
 
@@ -60,7 +63,7 @@ def parse_args(argv):
     parser.add_argument("--out", type=Path, required=True, help="보고서 파일 경로 (.md)")
     parser.add_argument("--now", type=datetime.datetime.fromisoformat, default=None,
                         help="라벨 시점 (시간대 포함 ISO, 기본: 지금 KST)")
-    parser.add_argument("--predictors", nargs="+", choices=sorted(PREDICTORS), default=["A", "coin"],
+    parser.add_argument("--predictors", nargs="+", choices=sorted(PREDICTORS), default=["A2", "A", "coin"],
                         help="예측기 이름. 첫 번째가 짝 비교의 기준")
     parser.add_argument("--min-train", type=int, default=20)
     parser.add_argument("--n-boot", type=int, default=2000)
@@ -100,16 +103,23 @@ def status_counts(label_list):
 
 
 def run_predictors(dates, outcomes, names, min_train):
-    """예측기마다 매월 재학습 walk-forward 로 (이름, 확률, 방향 판단용 값)."""
+    """예측기마다 매월 재학습 walk-forward 로 (이름, 확률, 방향 판단용 값, 건너뛴 달 수).
+
+    fit 이 ValueError(학습 부족 등)를 내는 달은 그 예측기만 건너뛴다.
+    """
     results = {}
     splits = monthly_splits(dates, min_train=min_train)
     for name in names:
-        probs, directions = {}, {}
+        probs, directions, skipped = {}, {}, 0
         for split in splits:
-            model = PREDICTORS[name]().fit(split.train, train_outcomes(split.train, outcomes))  # 학습 날짜 정답만
+            try:
+                model = PREDICTORS[name]().fit(split.train, train_outcomes(split.train, outcomes))  # 학습 날짜 정답만
+            except ValueError:
+                skipped += 1
+                continue
             probs.update(model.predict(split.test))
             directions.update(getattr(model, "predict_direction", model.predict)(split.test))
-        results[name] = (PREDICTORS[name].name, probs, directions)
+        results[name] = (PREDICTORS[name].name, probs, directions, skipped)
     return results
 
 
@@ -135,20 +145,20 @@ def target_section(code, label_list, results, n_boot):
              f"없음 {c[labels.MISSING]}, 대기 {c[labels.PENDING]} → 정답 없음 "
              f"{c[labels.CHECK] + c[labels.MISSING] + c[labels.PENDING]}일", "",
              gap_up_line(outcomes), "",
-             "| 예측기 | 예측일 | 채점일 | Brier | 적중률 |", "|---|---|---|---|---|"]
-    for _, (name, probs, directions) in results.items():
+             "| 예측기 | 예측일 | 채점일 | Brier | 적중률 | 학습 부족으로 건너뛴 달 |", "|---|---|---|---|---|---|"]
+    for _, (name, probs, directions, skipped) in results.items():
         scored = [d for d in probs if outcomes.get(d) is not None]
         b = evaluate.brier(probs, outcomes) if scored else None
         h = evaluate.hit_rate(directions, outcomes) if scored else None
-        lines.append(f"| {name} | {len(probs)} | {len(scored)} | {_fmt(b)} | {_fmt(h)} |")
-    for _, (name, probs, _) in results.items():
+        lines.append(f"| {name} | {len(probs)} | {len(scored)} | {_fmt(b)} | {_fmt(h)} | {skipped} |")
+    for _, (name, probs, _, _) in results.items():
         table = evaluate.calibration_table(probs, outcomes)
         lines += ["", f"보정 표 ({name})", "", "| 구간 | 예측 수 | 평균 확률 | 실제 오른 비율 |", "|---|---|---|---|"]
         lines += [f"| [{r['lo']:.1f}, {r['hi']:.1f}) | {r['n']} | {r['mean_prob']:.4f} | {r['actual_rate']:.4f} |"
                   for r in table] or ["| - | 0 | - | - |"]
     names = list(results)
     for other in names[1:]:
-        (a_name, a_probs, _), (b_name, b_probs, _) = results[names[0]], results[other]
+        (a_name, a_probs, _, _), (b_name, b_probs, _, _) = results[names[0]], results[other]
         lines += ["", f"짝 비교 (Brier, A = {a_name}, B = {b_name}, 차이 = A - B)", ""]
         try:
             r = evaluate.paired_comparison(a_probs, b_probs, outcomes, n_boot=n_boot)
@@ -162,17 +172,27 @@ def target_section(code, label_list, results, n_boot):
 
 
 def run_price(source, code, label_list, min_train):
-    """예측가 기준 A 를 매월 재학습 walk-forward 로 돌려 채점한 {날짜: score_price 결과}. 완료 라벨인 날만."""
+    """예측가 기준 A·A2 를 매월 재학습 walk-forward 로 돌려 채점한 {예측기 이름: {날짜: score_price 결과}}.
+
+    완료 라벨인 날만. 학습 부족(ValueError)인 달은 그 예측기만 건너뛴다. recent_vol 은 진단용 최근 변동성.
+    """
     gaps = price.gaps_from_labels(label_list)
     by_date = {lb.date: lb for lb in label_list}
-    scored = {}
+    scored = {cls.name: {} for cls in PRICE_PREDICTORS.values()}
     for split in monthly_splits([lb.date for lb in label_list], min_train=min_train):
         train_gaps = {d: gaps[d] for d in split.train if d in gaps}  # 학습 날짜만(T0 까지 공개된 정답)
-        model = price.GapMedian().fit(split.train, train_gaps)
+        if not train_gaps:
+            continue
         recent = [abs(train_gaps[d]) for d in sorted(train_gaps)[-RECENT_DAYS:]]
         recent_vol = sum(recent) / len(recent)
-        for day, forecast in model.predict([d for d in split.test if d in gaps]).items():
-            scored[day] = dict(price.score_price(by_date[day], forecast, source, code), recent_vol=recent_vol)
+        for cls in PRICE_PREDICTORS.values():
+            try:
+                model = cls().fit(split.train, train_gaps)
+            except ValueError:
+                continue
+            for day, forecast in model.predict([d for d in split.test if d in gaps]).items():
+                scored[cls.name][day] = dict(price.score_price(by_date[day], forecast, source, code),
+                                             recent_vol=recent_vol)
     return scored
 
 
@@ -184,9 +204,12 @@ def coverage_by_year(scored):
     return [(y, len(v), sum(v) / len(v)) for y, v in sorted(years.items())]
 
 
-def coverage_by_volatility(scored, groups=3):
-    """최근 변동성 분위 묶음별 [(이름, 아래 경계, 위 경계, n, 적중 비율)]. 값이 groups 개보다 적으면 빈 목록."""
-    vols = sorted(s["recent_vol"] for s in scored.values())
+def coverage_by_volatility(scored, groups=3, reference=None):
+    """최근 변동성 분위 묶음별 [(이름, 아래 경계, 위 경계, n, 적중 비율)]. 값이 groups 개보다 적으면 빈 목록.
+
+    경계는 reference(기본: scored)의 변동성으로 정한다. 예측기끼리 같은 경계로 보려고 둔다.
+    """
+    vols = sorted(s["recent_vol"] for s in (reference or scored).values())
     if len(set(vols)) < groups:
         return []
     cuts = quantiles(vols, n=groups, method="inclusive")
@@ -196,31 +219,63 @@ def coverage_by_volatility(scored, groups=3):
         lo, hi = (cuts[i - 1] if i else vols[0]), (cuts[i] if i < groups - 1 else vols[-1])
         inside = [s["in_interval"] for s in scored.values()
                   if (i == 0 or s["recent_vol"] > lo) and (i == groups - 1 or s["recent_vol"] <= hi)]
-        if inside:
-            rows.append((names[i], lo, hi, len(inside), sum(inside) / len(inside)))
-    return rows
+        rows.append((names[i], lo, hi, len(inside), sum(inside) / len(inside) if inside else None))
+    return [r for r in rows if r[3]] if reference is None else rows
+
+
+def _mae_row(label, a, b, n_boot):
+    try:
+        r = evaluate.paired_loss_comparison(a, b, n_boot=n_boot)
+    except ValueError as e:
+        return f"| {label} | 0 | - | - | - | - | 비교 못 함: {e} |"
+    return (f"| {label} | {r['n']} | {r['mean_a']:.4f} | {r['mean_b']:.4f} | {r['mean_diff']:.4f} | "
+            f"[{r['ci_low']:.4f}, {r['ci_high']:.4f}] | {r['verdict']} |")
 
 
 def price_section(scored, n_boot):
-    lines = ["", "예측가 (기준 A: 학습 구간 갭률 중앙값, 80% 구간 = 10%·90% 분위, 오차는 실제 시가 대비 %)", ""]
-    if not scored:
+    """scored: run_price 결과 {예측기 이름: {날짜: 채점}}."""
+    lines = ["", "예측가 (기준 A: 학습 구간 갭률 중앙값, 기준 A2: 최근 60개 완료 갭률 중앙값. "
+             "80% 구간 = 같은 갭률의 10%·90% 분위, 오차는 실제 시가 대비 %)", ""]
+    names = [n for n in scored if scored[n]]
+    if not names:
         return lines + ["채점된 날 없음"]
-    mae = evaluate.paired_loss_comparison({d: s["abs_err_pct"] for d, s in scored.items()},
-                                          {d: s["base_abs_err_pct"] for d, s in scored.items()}, n_boot=n_boot)
-    cov = evaluate.interval_coverage({d: s["in_interval"] for d, s in scored.items()}, n_boot=n_boot)
-    return lines + [
-        "| 비교 (A = 기준 A, B = 갭 0) | n | A MAE(%) | B MAE(%) | 평균 차이 | 95% 구간 | 판정 |", "|---|---|---|---|---|---|---|",
-        f"| 갭 0 | {mae['n']} | {mae['mean_a']:.4f} | {mae['mean_b']:.4f} | {mae['mean_diff']:.4f} | "
-        f"[{mae['ci_low']:.4f}, {mae['ci_high']:.4f}] | {mae['verdict']} |",
-        "| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |", "",
-        "| 80% 구간 적중 | n | 비율 | 95% 구간 | 판정 |", "|---|---|---|---|---|",
-        f"| 기준 A | {cov['n']} | {cov['rate']:.4f} | [{cov['ci_low']:.4f}, {cov['ci_high']:.4f}] | {cov['verdict']} |",
-        "", "80% 구간 적중 진단: 연도별", "", "| 연도 | n | 비율 |", "|---|---|---|",
-        *(f"| {y} | {n} | {r:.4f} |" for y, n, r in coverage_by_year(scored)),
-        "", f"80% 구간 적중 진단: 최근 변동성(학습 구간 마지막 {RECENT_DAYS}개 갭률 절대값 평균, T0 까지 자료) 삼분위별",
-        "", "| 변동성 | 범위(%) | n | 비율 |", "|---|---|---|---|",
-        *([f"| {name} | {lo * 100:.3f} ~ {hi * 100:.3f} | {n} | {r:.4f} |"
-           for name, lo, hi, n, r in coverage_by_volatility(scored)] or ["| - | - | 0 | - |"])]
+    errs = {n: {d: s["abs_err_pct"] for d, s in scored[n].items()} for n in names}
+    base = {d: s["base_abs_err_pct"] for n in names for d, s in scored[n].items()}
+    lines += ["| 비교 (A vs B) | n | A MAE(%) | B MAE(%) | 평균 차이(A - B) | 95% 구간 | 판정 |",
+              "|---|---|---|---|---|---|---|"]
+    lines += [_mae_row(f"{n} vs 갭 0", errs[n], base, n_boot) for n in names]
+    if len(names) > 1:
+        lines.append(_mae_row(f"{names[-1]} vs {names[0]}", errs[names[-1]], errs[names[0]], n_boot))
+    lines += ["| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |", "",
+              "| 80% 구간 적중 | n | 비율 | 95% 구간 | 판정 |", "|---|---|---|---|---|"]
+    for n in names:
+        cov = evaluate.interval_coverage({d: s["in_interval"] for d, s in scored[n].items()}, n_boot=n_boot)
+        lines.append(f"| {n} | {cov['n']} | {cov['rate']:.4f} | [{cov['ci_low']:.4f}, {cov['ci_high']:.4f}] | "
+                     f"{cov['verdict']} |")
+    head = " | ".join(f"{n} n | {n} 비율" for n in names)
+    sep = "|---" * (1 + 2 * len(names)) + "|"
+    by_year = {n: {y: (k, r) for y, k, r in coverage_by_year(scored[n])} for n in names}
+    years = sorted({y for n in names for y in by_year[n]})
+    lines += ["", "80% 구간 적중 진단: 연도별", "", f"| 연도 | {head} |", sep]
+    lines += ["| " + " | ".join([str(y)] + [_cell(by_year[n].get(y)) for n in names]) + " |" for y in years]
+    reference = scored[names[0]]  # 같은 경계로 나눔(첫 예측기의 날 전체)
+    by_vol = {n: coverage_by_volatility(scored[n], reference=reference) for n in names}
+    lines += ["", f"80% 구간 적중 진단: 최근 변동성(학습 구간 마지막 {RECENT_DAYS}개 갭률 절대값 평균, T0 까지 자료) "
+              f"삼분위별 (경계는 {names[0]} 의 날로 정함)", "", f"| 변동성 | 범위(%) | {head} |", "|---" + sep]
+    rows = by_vol[names[0]]
+    if not rows:
+        return lines + ["| - | - |" + " - |" * (2 * len(names))]
+    for i, (label, lo, hi, _, _) in enumerate(rows):
+        cells = [_cell(by_vol[n][i][3:]) for n in names]
+        lines.append(f"| {label} | {lo * 100:.3f} ~ {hi * 100:.3f} | " + " | ".join(cells) + " |")
+    return lines
+
+
+def _cell(nr):
+    """(n, 비율) → 'n | 비율'. 없으면 '0 | -'."""
+    if not nr or not nr[0]:
+        return "0 | -"
+    return f"{nr[0]} | {nr[1]:.4f}"
 
 
 def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):

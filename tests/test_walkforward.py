@@ -72,3 +72,16 @@ def test_fit_gets_only_train_outcomes(monkeypatch):
     for train, given, test in Spy.seen:
         assert given <= train  # 학습 날짜의 정답만
         assert max(given) < min(test)  # 예측 달과 그 뒤의 정답은 넘어가지 않음
+
+
+def test_recent_up_uses_last_60_completed_days():
+    from kstock.walkforward import RecentUp
+    days = [datetime.date(2026, 1, 1) + datetime.timedelta(days=i) for i in range(100)]
+    outcomes = {d: (1 if i < 30 else 0) for i, d in enumerate(days)}  # 앞 30일은 오름, 뒤 70일은 내림
+    outcomes[days[95]] = None  # 보합은 60개에 들고 비율에서는 빠짐
+    model = RecentUp().fit(days, outcomes)
+    assert model.predict([days[0]])[days[0]] == 0.0  # 최근 60개(40~99일)는 모두 내림·보합
+    outcomes = {d: (1 if i % 4 else 0) for i, d in enumerate(days[:60])}
+    assert RecentUp().fit(days, outcomes).prob == 45 / 60
+    with pytest.raises(ValueError, match="학습 부족"):
+        RecentUp().fit(days[:59], outcomes)
