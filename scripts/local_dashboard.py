@@ -15,9 +15,11 @@ import datetime
 import html
 import http.server
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -197,9 +199,39 @@ def index_page(records, conn, now, min_days, pull, message=""):
             + f"<h2>비교표</h2><ul>{links(evals) or '<li>없음</li>'}</ul><h2>브리핑</h2><ul>{links(briefs) or '<li>없음</li>'}</ul>")
 
 
-def git_pull(records):
-    out = subprocess.run(["git", "-C", str(records), "pull", "--ff-only"], capture_output=True, text=True)
-    return "새로 받기 완료" if out.returncode == 0 else f"새로 받기 실패 (종료 코드 {out.returncode})"
+PULL_TIMEOUT = 60  # 초. 네트워크나 인증 대기로 멈추지 않게 한다
+CSP = "default-src 'none'; style-src 'unsafe-inline'"  # 인라인 SVG·style 만 허용, 스크립트·외부 리소스 없음
+
+
+def _kill_tree(proc):
+    """시간이 지난 프로세스와 그 자식(git fetch, git-remote-http 등)까지 끝낸다."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if os.name == "nt":  # 부모가 살아 있을 때 불러야 /T 가 자식 트리를 찾는다
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        else:
+            os.killpg(proc.pid, 9)
+    with contextlib.suppress(OSError):
+        proc.kill()
+    proc.wait()
+
+
+def git_pull(records, cmd=None, timeout=PULL_TIMEOUT):
+    """git pull --ff-only (cmd 를 주면 그 명령). 입력을 기다리지 않고(stdin 막음, 인증 프롬프트 끔) timeout 초가
+    지나면 자식 트리까지 끝내고 실패로 본다. 출력은 쓰지 않으므로 파이프를 만들지 않는다(자식이 파이프를 쥐고
+    살아 있으면 끝나기를 계속 기다리게 됨)."""
+    cmd = cmd or ["git", "-C", str(records), "pull", "--ff-only"]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, start_new_session=os.name != "nt")
+    except FileNotFoundError:
+        return "새로 받기 실패 (git 을 찾을 수 없음)"
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        return f"새로 받기 실패 ({timeout}초 안에 끝나지 않음)"
+    return "새로 받기 완료" if code == 0 else f"새로 받기 실패 (종료 코드 {code})"
 
 
 def render(records, path, now, min_days=score_predictions.MIN_DAYS, pull=False, message=""):
@@ -226,12 +258,14 @@ def render(records, path, now, min_days=score_predictions.MIN_DAYS, pull=False, 
 def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pull=False):
     class Handler(http.server.BaseHTTPRequestHandler):
         message = ""
+        lock = threading.Lock()  # 스레드 서버라 여러 요청이 message 를 함께 쓴다
 
         def _send(self, status, body, headers=()):
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Security-Policy", CSP)
             for k, v in headers:
                 self.send_header(k, v)
             self.end_headers()
@@ -240,23 +274,35 @@ def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pu
         def _local(self):  # 다른 사이트가 이름을 바꿔 붙는 것(DNS rebinding)을 막는다
             return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
 
+        def _same_origin(self):  # 다른 사이트의 폼이 POST 를 보내는 것(CSRF)을 막는다
+            site, origin = self.headers.get("Sec-Fetch-Site"), self.headers.get("Origin")
+            if site is None and origin is None:
+                return False
+            return site in (None, "same-origin") and origin in (None, f"http://{self.headers.get('Host')}")
+
         def do_GET(self):
             if not self._local():
                 return self._send(403, "")
-            msg, Handler.message = Handler.message, ""
+            with Handler.lock:
+                msg, Handler.message = Handler.message, ""
             self._send(*render(records, urllib.parse.urlsplit(self.path).path, now or datetime.datetime.now(KST),
                                min_days, pull, msg))
 
         def do_POST(self):
-            if not self._local() or not pull or self.path != "/pull":
+            if not self._local() or not self._same_origin() or not pull or self.path != "/pull":
                 return self._send(403, "")
-            Handler.message = git_pull(records)
+            result = git_pull(records)
+            with Handler.lock:
+                Handler.message = result
             self._send(303, "", [("Location", "/")])
 
         def log_message(self, *args):
             pass
 
-    return http.server.HTTPServer(("127.0.0.1", port), Handler)
+    # 요청마다 스레드. 브라우저가 미리 열어 둔 빈 연결이 있어도 다른 요청이 막히지 않는다
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
 
 
 def main(argv=None):
