@@ -97,3 +97,20 @@ def test_yesterday_not_run():
     text = build_briefing("2026-12-09", PREDICTION, {"x": "2026-12-08", "status": "미실행",
                                                       "reason": "예측 기록 없음(실행되지 않음)"}, CUMULATIVE)
     assert "최근 채점 (2026-12-08(화)): 미실행 (예측 기록 없음(실행되지 않음))" in text
+
+
+def test_a_and_a2_side_by_side():
+    pred = dict(PREDICTION, predictors=["기준 A", "기준 A2"], targets={
+        "005930": {"prob_up": {"기준 A": 0.61, "기준 A2": 0.452}, "prev_close": 71_000,
+                   "price": {"기준 A": {"gap": 0.0028, "low": -0.007, "high": 0.0127},
+                             "기준 A2": {"gap": 0.0, "low": -0.0141, "high": 0.0127}}},
+        "코스피": {"prob_up": {"기준 A": 0.61, "기준 A2": None}, "error": "학습 부족: 최근 완료일 40/60개",
+                "price": {"기준 A": {"gap": 0.001, "low": -0.01, "high": 0.01}, "기준 A2": None}}})
+    lines = build_briefing("2026-12-09", pred).splitlines()
+    assert lines[1].startswith("기준선: 기준 A(늘 '오름'") and ", 기준 A2(최근 60개 완료일만 봄" in lines[1]
+    assert "• 005930: 시가가 전날 종가보다 높을 확률 기준 A 61%(오름) · 기준 A2 45.2%(내림)" in lines  # A2 는 0.5 규칙
+    assert "• 코스피: 시가가 전날 종가보다 높을 확률 기준 A 61%(오름) · 기준 A2 -" in lines
+    assert "• 005930 예측가 (기준 A): 시가 71,200원, 80% 확률로 70,500~71,900원" in lines
+    assert "• 005930 예측가 (기준 A2): 시가 71,000원, 80% 확률로 70,000~71,900원" in lines
+    assert not any(line.startswith("• 코스피 예측가 (기준 A2)") for line in lines)  # 학습 부족이면 줄 없음
+    assert "지금까지 (기준 A2): 채점된 날 없음 → 판단 보류" in lines
