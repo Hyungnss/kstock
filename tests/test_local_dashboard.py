@@ -2,8 +2,10 @@
 
 import datetime
 import http.client
+import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -102,7 +104,7 @@ def test_other_host_is_refused(server):
 def test_pull_button_runs_git_pull(server, monkeypatch, tmp_path):
     _, root = server
     calls = []
-    monkeypatch.setattr(ld.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(ld, "git_pull", lambda records: calls.append(records) or "새로 받기 완료")
     srv = ld.make_server(root, 0, now=NOW, pull=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = srv.server_port
@@ -111,7 +113,7 @@ def test_pull_button_runs_git_pull(server, monkeypatch, tmp_path):
         status, body = get(base, "/pull", "POST", headers={"Origin": f"http://127.0.0.1:{base}",
                                                           "Sec-Fetch-Site": "same-origin"})  # 303 → / 로 따라감
         assert status == 200 and "새로 받기 완료" in body
-        assert calls == [["git", "-C", str(root), "pull", "--ff-only"]]
+        assert calls == [root]
         # 같은 출처가 아니거나 출처 표시가 없으면 git pull 을 부르지 않는다
         for headers in ({}, {"Origin": "http://evil.example"}, {"Origin": "null"},
                         {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
@@ -125,23 +127,53 @@ def test_pull_button_runs_git_pull(server, monkeypatch, tmp_path):
         srv.server_close()
 
 
-def test_git_pull_does_not_hang(monkeypatch, tmp_path):
+def test_git_pull_command_and_missing_git(monkeypatch, tmp_path):
     seen = {}
 
-    def fake_run(cmd, **kw):
-        seen.update(kw)
-        raise ld.subprocess.TimeoutExpired(cmd, kw["timeout"])
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            seen.update(kw, cmd=cmd)
 
-    monkeypatch.setattr(ld.subprocess, "run", fake_run)
-    assert ld.git_pull(tmp_path) == "새로 받기 실패 (60초 안에 끝나지 않음)"
-    assert seen["stdin"] is ld.subprocess.DEVNULL and seen["timeout"] == 60
-    assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        def wait(self, timeout=None):
+            return 0
 
-    def no_git(cmd, **kw):
-        raise FileNotFoundError("git")
+    with monkeypatch.context() as m:  # 이 안에서만 가짜 Popen
+        m.setattr(ld.subprocess, "Popen", FakeProc)
+        assert ld.git_pull(tmp_path) == "새로 받기 완료"
+        assert seen["cmd"] == ["git", "-C", str(tmp_path), "pull", "--ff-only"]
+        assert all(seen[k] is ld.subprocess.DEVNULL for k in ("stdin", "stdout", "stderr"))  # 파이프 없음
+        assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert ld.git_pull(tmp_path, cmd=["kstock-no-such-command-xyz"]) == "새로 받기 실패 (git 을 찾을 수 없음)"
 
-    monkeypatch.setattr(ld.subprocess, "run", no_git)
-    assert ld.git_pull(tmp_path) == "새로 받기 실패 (git 을 찾을 수 없음)"
+
+GRANDPARENT = """
+import subprocess, sys
+# 손자: 출력(상속)을 쥔 채 오래 살다가, 끝까지 살아남으면 표시 파일을 남긴다
+subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(3); open(sys.argv[1], 'w').write('alive')", sys.argv[1]])
+import time; time.sleep(30)
+"""
+
+
+def test_git_pull_timeout_kills_process_tree(tmp_path):
+    """실제 프로세스: 자식이 손자를 띄우고 멈춰 있어도 timeout 에 돌아오고, 손자까지 끝낸다."""
+    marker = tmp_path / "grandchild-alive"
+    start = time.monotonic()
+    msg = ld.git_pull(tmp_path, cmd=[sys.executable, "-c", GRANDPARENT, str(marker)], timeout=1)
+    assert msg == "새로 받기 실패 (1초 안에 끝나지 않음)"
+    assert time.monotonic() - start < 10
+    time.sleep(4)  # 손자가 살아 있었다면 3초 뒤 표시 파일을 남겼을 것
+    assert not marker.exists()
+
+
+def test_idle_connection_does_not_block_other_requests(server):
+    base, _ = server
+    idle = socket.create_connection(("127.0.0.1", base))  # 브라우저의 미리 열어 둔 연결처럼 아무것도 보내지 않음
+    try:
+        start = time.monotonic()
+        assert get(base, "/")[0] == 200
+        assert time.monotonic() - start < 5
+    finally:
+        idle.close()
 
 
 def test_every_response_has_csp(server):
