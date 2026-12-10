@@ -17,6 +17,7 @@
   - 개편 전 코스닥 표(TICKS_OLD["KOSDAQ"]): 출처 확인 못 함. 대상 종목이 모두 유가증권이라 지금 쓰이지 않는다.
   - 자세한 것은 docs/data-sources.md 4장.
 - 기준 A(예측가): 학습 구간 갭률의 중앙값, 80% 구간은 10%·90% 분위. 학습 구간은 방향 예측과 같은 walk-forward.
+- 기준 A2(예측가): 학습 구간 최근 60개 완료 갭률의 중앙값과 10%·90% 분위. 60개가 안 되면 '학습 부족'.
 - 채점: 실제 시가 대비 절대 오차(%), 기준 '갭 0'(전날 종가 그대로)의 오차, 실제 시가가 구간 안에 들었는지.
 """
 
@@ -25,6 +26,7 @@ from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from statistics import median, quantiles
 
 from kstock import labels
+from kstock.walkforward import recent_days
 
 TICK_REFORM = datetime.date(2023, 1, 25)
 # (이 값 미만, 호가 단위). None 은 그 위 전부
@@ -89,6 +91,15 @@ class GapMedian:
 
     def predict(self, dates):
         return {d: (self.gap, self.low, self.high) for d in dates}
+
+
+class RecentGapMedian(GapMedian):
+    """기준 A2(예측가): 학습 구간 최근 60개 완료 갭률의 중앙값, 80% 구간 = 같은 60개의 10%·90% 분위."""
+
+    name = "기준 A2"
+
+    def fit(self, train, gaps):
+        return super().fit(recent_days(train, gaps), gaps)
 
 
 def score_price(label, forecast, source, code):

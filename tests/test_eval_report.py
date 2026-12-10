@@ -49,7 +49,10 @@ def test_report_written_to_file_only(tmp_path, capsys):
     downs = sum(1 for i, d in enumerate(days) if i and d not in SPECIAL and not i % 3)
     assert f"시가 갭 오른 날 비율(보합 제외): {ups / (ups + downs):.4f} ({ups}/{ups + downs}일)." in text
     assert "기준 A 의 적중률은 50% 가 아니라 이 값과 비교해야" in text and "정답: 시가가 전날 종가보다 높은지" in text
-    assert "짝 비교 (Brier, A = 기준 A, B = 동전 던지기, 차이 = A - B)" in text and "| 정답 없음 |" in text
+    assert "| 기준 A2 |" in text and "| 정답 없음 |" in text
+    assert "짝 비교 (Brier, A = 기준 A2, B = 기준 A, 차이 = A - B)" in text
+    assert "짝 비교 (Brier, A = 기준 A2, B = 동전 던지기, 차이 = A - B)" in text
+    assert "| 기준 A2 vs 기준 A |" in text and "| 기준 A2 vs 갭 0 |" in text
 
 
 def test_outcomes_follow_label_contract(tmp_path):
@@ -64,7 +67,7 @@ def test_outcomes_follow_label_contract(tmp_path):
     assert datetime.date(2026, 11, 11) not in outcomes  # 확인 필요 = 키 없음
     assert datetime.date(2026, 8, 3) not in outcomes  # 없음 = 키 없음
     results = eval_report.run_predictors([lb.date for lb in label_list], outcomes, ["A", "coin"], 20)
-    name, probs, directions = results["A"]
+    name, probs, directions, skipped = results["A"]
     assert name == "기준 A" and set(directions.values()) == {1.0} and min(probs) >= datetime.date(2026, 9, 1)
     assert set(results["coin"][1].values()) == {0.5}
     conn.close()

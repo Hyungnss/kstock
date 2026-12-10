@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import eval_report  # noqa: E402
 from kstock import evaluate, labels  # noqa: E402
-from kstock.price import (GapMedian, gaps_from_labels, limit_prices, price_from_gap, score_price,  # noqa: E402
+from kstock.price import (GapMedian, RecentGapMedian, gaps_from_labels, limit_prices, price_from_gap, score_price,  # noqa: E402
                           tick_size)
 
 OLD, NEW = datetime.date(2023, 1, 20), datetime.date(2023, 1, 25)  # 호가 단위 개편 전·당일
@@ -90,12 +90,15 @@ def test_eval_report_price_uses_only_train_months():
     feb = eval_report.business_days(datetime.date(2026, 2, 2), datetime.date(2026, 2, 6))
     label_list = [labels.Label(d, "005930", labels.READY, labels.UP, 10_100, 10_100, 10_000, 0.01, 0.01) for d in jan]
     label_list += [labels.Label(d, "005930", labels.READY, labels.UP, 12_000, 12_000, 10_000, 0.2, 0.2) for d in feb]
-    scored = eval_report.run_price("datagokr_stock", "005930", label_list, min_train=5)
+    by_name = eval_report.run_price("datagokr_stock", "005930", label_list, min_train=5)
+    assert by_name["기준 A2"] == {}  # 1월 완료일이 60개가 안 됨 → 학습 부족
+    scored = by_name["기준 A"]
     assert set(scored) == set(feb) and {(s["open"], s["high"]) for s in scored.values()} == {(10_100, 10_100)}
     assert all(s["recent_vol"] == pytest.approx(0.01) for s in scored.values())  # 진단용 변동성도 1월(T0 까지) 갭률만
-    lines = eval_report.price_section(scored, n_boot=100)
+    lines = eval_report.price_section(by_name, n_boot=100)
     assert "80% 구간 적중 진단: 연도별" in lines and "| 2026 | 5 | 0.0000 |" in lines
-    assert any(line.startswith("| 갭 0 | 5 |") for line in lines)
+    assert any(line.startswith("| 기준 A vs 갭 0 | 5 |") for line in lines)
+    assert not any(line.startswith("| 기준 A2") for line in lines)  # 채점된 날이 없는 A2 는 표에 없음
     assert "| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |" in lines
 
 
@@ -113,3 +116,31 @@ def test_coverage_by_year_and_volatility():
     assert [(name, n, r) for name, _, _, n, r in rows] == [("낮음", 10, 1.0), ("중간", 10, 0.8), ("높음", 10, 0.5)]
     assert rows[0][1] == 0.001 and rows[-1][2] == 0.003
     assert eval_report.coverage_by_volatility({d: {"recent_vol": 0.01, "in_interval": True} for d in days}) == []
+
+
+def test_recent_gap_median_uses_last_60_only():
+    days = [datetime.date(2026, 1, 1) + datetime.timedelta(days=i) for i in range(81)]
+    gaps = {d: (0.5 if i < 20 else (i - 20) / 1000) for i, d in enumerate(days[:80])}  # 오래된 20개는 큰 갭
+    gaps[days[80]] = 9.0  # 학습 날짜가 아님
+    a2 = RecentGapMedian().fit(days[:80], gaps).predict([days[80]])[days[80]]
+    recent = sorted(gaps[d] for d in days[20:80])
+    assert a2 == pytest.approx((sum(recent[29:31]) / 2, 0.0059, 0.0531))  # 0~0.059 의 중앙값·10%·90% 분위
+    assert GapMedian().fit(days[:80], gaps).predict([days[80]])[days[80]][2] == pytest.approx(0.5)  # A 는 옛 갭도 씀
+    with pytest.raises(ValueError, match="학습 부족"):
+        RecentGapMedian().fit(days[:59], gaps)
+
+
+def test_eval_report_a2_price_against_a():
+    """오래된 큰 갭은 A 의 구간만 넓히고 A2 는 최근 60개로만 만든다. 표에 A2 vs A, A2 vs 갭 0 이 나온다."""
+    days = eval_report.business_days(datetime.date(2025, 9, 1), datetime.date(2026, 1, 30))
+    label_list = [labels.Label(d, "005930", labels.READY, labels.UP, 10_100, 10_100, 10_000,
+                               0.3 if d.month == 9 else 0.01, 0.01) for d in days]
+    by_name = eval_report.run_price("datagokr_stock", "005930", label_list, min_train=5)
+    jan = [d for d in days if d.year == 2026]
+    assert set(jan) <= set(by_name["기준 A2"]) and min(by_name["기준 A2"]) >= datetime.date(2025, 12, 1)
+    assert {by_name["기준 A2"][d]["high"] for d in jan} == {10_100}  # 9월 큰 갭은 최근 60개 밖
+    assert {by_name["기준 A"][d]["high"] for d in jan} == {13_000}  # 확장형 창은 9월 갭이 10% 넘게 남음
+    lines = eval_report.price_section(by_name, n_boot=100)
+    assert any(line.startswith("| 기준 A2 vs 기준 A |") for line in lines)
+    assert any(line.startswith("| 기준 A2 vs 갭 0 |") for line in lines)
+    assert "| 연도 | 기준 A n | 기준 A 비율 | 기준 A2 n | 기준 A2 비율 |" in lines

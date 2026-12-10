@@ -5,6 +5,8 @@
   X 다음 영업일 13:00 에 공개되므로, 그 달 첫 거래일 T(07:40)에는 지난달 마지막 거래일의 정답을 아직 모른다.
 - 결과 o 는 1(오름)·0(내림)·None(보합, 학습에서 뺌).
 - fit 에는 학습 날짜의 정답만 넘긴다(train_outcomes). 예측 달이나 그 뒤의 정답은 모델에 닿지 않는다.
+- 기준 A2(사용자 승인 2026-12-10): 학습 구간의 최근 RECENT_WINDOW(60)개 완료일만 본다. 확장형 창이 최근 변동성을
+  따라가지 못하는 것을 보완한다. 완료일이 60개가 안 되면 '학습 부족'(ValueError)으로 그 달은 예측하지 않는다.
 """
 
 from dataclasses import dataclass
@@ -55,6 +57,33 @@ class AlwaysUp:
 
     def predict_direction(self, dates):
         return {d: 1.0 for d in dates}
+
+
+RECENT_WINDOW = 60
+
+
+def recent_days(train, values, window=RECENT_WINDOW):
+    """학습 날짜 가운데 values 에 키가 있는(완료) 마지막 window 개. 모자라면 ValueError('학습 부족')."""
+    days = sorted(d for d in train if d in values)[-window:]
+    if len(days) < window:
+        raise ValueError(f"학습 부족: 최근 완료일 {len(days)}/{window}개")
+    return days
+
+
+class RecentUp:
+    """기준 A2(방향): 학습 구간 최근 60개 완료일 가운데 오른 날의 비율(보합 뺌). 판단은 확률 0.5 이상이면 '오름'."""
+
+    name = "기준 A2"
+
+    def fit(self, train, outcomes):
+        known = [outcomes[d] for d in recent_days(train, outcomes) if outcomes[d] is not None]
+        if not known:
+            raise ValueError("최근 완료일이 모두 보합입니다.")
+        self.prob = sum(known) / len(known)
+        return self
+
+    def predict(self, dates):
+        return {d: self.prob for d in dates}
 
 
 def train_outcomes(train, outcomes):
