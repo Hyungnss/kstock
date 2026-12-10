@@ -1,8 +1,12 @@
-"""local_dashboard 시험. 가짜 숫자로 만든 임시 기록 폴더만 쓴다."""
+"""local_dashboard 시험. 가짜 숫자로 만든 임시 기록 폴더와 DB 만 쓴다."""
 
 import datetime
 import http.client
+import json
+import re
+import shutil
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -13,29 +17,54 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import local_dashboard as ld  # noqa: E402
+import local_dashboard_data as data  # noqa: E402
 from kstock import store  # noqa: E402
-from kstock.availability import KST, datagokr_available_at  # noqa: E402
-from test_dashboard import make_records  # noqa: E402
+from kstock.availability import KST, datagokr_available_at, is_business_day, previous_business_day  # noqa: E402
+from test_dashboard import make_records, write  # noqa: E402
 
 NOW = datetime.datetime(2026, 12, 10, 14, 30, tzinfo=KST)
+FETCHED = datetime.datetime(2026, 12, 10, 13, 30, tzinfo=KST)
+CSP = re.compile(r"^default-src 'none'; script-src 'nonce-([A-Za-z0-9_-]{16,})'; style-src 'unsafe-inline'; img-src data:$")
 
 
-def row(code, day, open_, close):
-    return {"code": code, "base_date": day, "open": open_, "high": open_, "low": open_, "close": close, "volume": 1,
-            "base_price": close, "available_at": datagokr_available_at(day)}
+def fake_rows(code, start, end, base):
+    """가짜 일봉. 갭과 등락은 날짜 순번으로 정한 작은 값. 기준가(base_price)는 전날 종가."""
+    rows, day, prev, i = [], start, base, 0
+    while day <= end:
+        if is_business_day(day):
+            open_ = round(prev * (1 + ((i * 37) % 11 - 5) / 1000))
+            close = round(open_ * (1 + ((i * 53) % 13 - 6) / 1000))
+            rows.append({"code": code, "base_date": day, "open": open_, "high": max(open_, close) + 3,
+                         "low": min(open_, close) - 3, "close": close, "volume": 1000 + i, "base_price": prev,
+                         "available_at": datagokr_available_at(day)})
+            prev, i = close, i + 1
+        day += datetime.timedelta(days=1)
+    return rows
+
+
+def make_db(root):
+    with store.connect(root / "data" / "kstock.sqlite") as conn:  # 005930 은 12-09 까지, 코스피는 12-08 까지
+        store.save_prices(conn, "datagokr_stock", fake_rows("005930", datetime.date(2026, 5, 4),
+                                                            datetime.date(2026, 12, 9), 70_000), FETCHED)
+        store.save_prices(conn, "datagokr_index", fake_rows("코스피", datetime.date(2026, 5, 4),
+                                                            datetime.date(2026, 12, 8), 2_500), FETCHED)
+    conn.close()
 
 
 @pytest.fixture
-def server(tmp_path):
-    make_records(tmp_path)
-    with store.connect(tmp_path / "data" / "kstock.sqlite") as conn:  # 12-07(월) 종가 100 → 12-08 시가 102 (갭 +2%)
-        store.save_prices(conn, "datagokr_stock", [row("005930", datetime.date(2026, 12, 7), 100, 100),
-                                                   row("005930", datetime.date(2026, 12, 8), 102, 101)],
-                          datetime.datetime(2026, 12, 9, 13, 30, tzinfo=KST))
-    conn.close()
-    srv = ld.make_server(tmp_path, 0, now=NOW)
+def records(tmp_path):
+    root = tmp_path / "records"
+    make_records(root)
+    make_db(root)
+    return root
+
+
+@pytest.fixture
+def server(records, tmp_path):
+    bt = data.load_backtest(records, tmp_path / "cache", NOW)
+    srv = ld.make_server(records, 0, now=NOW, backtest=bt)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield srv.server_port, tmp_path
+    yield srv.server_port, records
     srv.shutdown()
     srv.server_close()
 
@@ -56,31 +85,150 @@ def get(port, path, method="GET", host=None, headers=None, raw=False):
         conn.close()
 
 
-def test_index_page(server):
-    base, _ = server
-    status, body = get(base, "/")
-    assert status == 200 and "오늘 예측 2026-12-10(목)" in body
-    assert "005930 삼성전자" in body and "000660 SK하이닉스" in body and "042700 한미반도체" in body
-    assert "<td>기준 A</td><td>61.0%</td><td>+0.28%</td><td>71,200원</td>" in body  # 기록의 전날 종가로 예상 시가
-    assert "<td>기준 A2</td><td>-</td><td>-</td><td>-</td><td>-</td>" in body  # 코스피 A2 예측 없음
-    # 누적: 품목 × 예측기
-    assert "<td>005930 삼성전자</td><td>기준 A</td><td>1</td><td>100.0%</td><td>0.160</td><td>0.50% (1.00%)</td>" \
-           "<td>100.0%</td><td>판단 보류</td>" in body
-    assert "eval-20261210.md" in body and "briefing-2026-12-10.md" in body
-    assert "새로 받기" not in body  # --pull 이 아니면 버튼 없음
-    assert "http" not in body  # 외부 주소 없음
+def page_data(body):
+    """페이지의 인라인 스크립트에 든 DATA JSON."""
+    return json.loads(re.search(r"const DATA = (.*?);\n", body).group(1))
 
 
-def test_target_page_has_history_and_chart(server):
+def test_pages_respond(server):
     base, _ = server
-    status, body = get(base, "/target/005930")
-    assert status == 200 and "<h1>005930 삼성전자</h1>" in body and "<svg" in body
-    assert "<td>2026-12-08(화)</td><td>60.0%</td><td>40.0%</td><td>오름</td><td>+2.00%</td>" \
-           "<td>기준 A 0.50% / 기준 A2 1.50%</td><td>기준 A 안 / 기준 A2 밖</td>" in body
-    assert "<td>2026-12-09(수)</td><td>-</td><td>-</td><td>미실행</td>" in body
-    assert "<td>2026-12-10(목)</td><td>61.0%</td><td>45.2%</td><td>대기</td>" in body
-    status, body = get(base, "/target/%EC%BD%94%EC%8A%A4%ED%94%BC")  # 코스피
-    assert status == 200 and "<td>2026-12-10(목)</td><td>60.0%</td><td>-</td><td>대기</td>" in body
+    for path in ("/", "/target/005930", "/target/%EC%BD%94%EC%8A%A4%ED%94%BC", "/target/000660", "/reports"):
+        status, body = get(base, path)
+        assert status == 200 and "<canvas" not in body  # 차트는 스크립트가 만든다
+        d = page_data(body)
+        assert [t["code"] for t in d["ticker"]] == ["코스피", "코스닥", "005930", "000660", "042700"]
+        assert [t["name"] for t in d["ticker"]] == ["코스피", "코스닥", "삼성전자", "SK하이닉스", "한미반도체"]
+    assert page_data(get(base, "/")[1])["target"]["code"] == "코스피"
+    assert page_data(get(base, "/reports")[1])["target"] is None
+    assert "eval-20261210.md" in get(base, "/reports")[1]
+
+
+def test_target_data_real_and_backtest_are_separate(server):
+    base, _ = server
+    t = page_data(get(base, "/target/005930")[1])["target"]
+    assert t["candles"][0][0] == "2026-05-04" and t["candles"][-1][0] == "2026-12-09"
+    assert list(t["real"]) == ["2026-12-10"] and t["real"]["2026-12-10"]["src"] == "real"
+    a2 = t["real"]["2026-12-10"]["기준 A2"]
+    # 기록의 전날 종가 71,000 과 갭 0 → 호가 단위 가격 71,000, 구간 -1.41%·+1.27% → 70,000·71,900
+    assert (a2["prob"], a2["open"], a2["low"], a2["high"]) == (0.452, 71_000, 70_000, 71_900)
+    assert t["bt"] and all(p["src"] == "bt" and set(p) <= {"src", "기준 A", "기준 A2"} for p in t["bt"].values())
+    assert sum("기준 A2" in p for p in t["bt"].values()) and sum("기준 A" in p for p in t["bt"].values())
+    assert max(t["bt"]) < "2026-12-10" and not set(t["bt"]) & set(t["real"])  # 실제 기록 시작 전만, 겹치지 않음
+    # 12-10 14:30 이면 다음 거래일은 12-11(기록 없음 → 미리보기), 마지막 일봉(12-09)과 사이의 12-10 은 시세 미공개
+    assert t["next"]["date"] == "2026-12-11" and t["next"]["src"] == "preview" and t["pending"] == ["2026-12-10"]
+    assert t["next"]["pred"]["src"] == "preview" and {"기준 A", "기준 A2"} <= set(t["next"]["pred"])
+    opens = {c[0]: c[1] for c in t["candles"]}
+    scored = {d: p["기준 A2"] for d, p in t["bt"].items() if "err" in p.get("기준 A2", {})}
+    assert scored and all(isinstance(p["inside"], bool) for p in scored.values())
+    for d, p in scored.items():  # 오차 = (실제 - 예상) / 실제 × 100
+        assert p["err"] == pytest.approx((opens[d] - p["open"]) / opens[d] * 100)
+    names = {s["name"] for s in t["stats"]["real"]}, {s["name"] for s in t["stats"]["bt"]}
+    assert names == ({"기준 A", "기준 A2"}, {"기준 A", "기준 A2"})
+    # 코스피: 12-08 까지만 있어 12-09·12-10 이 시세 미공개, 12-10 실제 기록은 전날 종가를 몰라 갭 % 만
+    k = page_data(get(base, "/target/%EC%BD%94%EC%8A%A4%ED%94%BC")[1])["target"]
+    assert k["pending"] == ["2026-12-09", "2026-12-10"] and k["next"]["date"] == "2026-12-11"
+    real = k["real"]["2026-12-10"]["기준 A"]
+    assert real["gap"] == 0.001 and real["open"] is None and real["low"] is None
+    ticker = {x["code"]: x for x in page_data(get(base, "/")[1])["ticker"]}
+    assert ticker["005930"]["next"]["src"] == "preview" and ticker["005930"]["next"]["date"] == "2026-12-11"
+
+
+@pytest.mark.parametrize("now, expected", [
+    ("2026-12-10T08:59+09:00", "2026-12-10"),  # 거래일 시가 전이면 오늘
+    ("2026-12-10T09:00+09:00", "2026-12-11"),
+    ("2026-12-10T14:30+09:00", "2026-12-11"),
+    ("2026-12-11T20:00+09:00", "2026-12-14"),  # 금요일 저녁 → 월요일
+    ("2026-12-12T08:00+09:00", "2026-12-14"),  # 토요일
+    ("2026-12-24T16:00+09:00", "2026-12-28"),  # 성탄절(휴장)과 주말을 건너뜀
+])
+def test_next_target_day(now, expected):
+    assert data.next_target_day(datetime.datetime.fromisoformat(now)).isoformat() == expected
+
+
+def test_next_slot_uses_real_record_then_preview_same_as_predict_today(records):
+    import predict_today
+    conn = data.connect(records)
+    try:
+        morning = datetime.datetime(2026, 12, 10, 8, 0, tzinfo=KST)  # 12-10 기록이 있는 날 시가 전
+        slot = data.next_slot(records, conn, "005930", data.real_predictions(records, conn, "005930", morning), morning)
+        assert slot["date"] == "2026-12-10" and slot["src"] == "real" and slot["pred"]["기준 A2"]["prob"] == 0.452
+        slot = data.next_slot(records, conn, "005930", {}, NOW)
+        x = datetime.date(2026, 12, 11)
+        entry = predict_today.predict_target(conn, "datagokr_stock", "005930", x,
+                                             datetime.datetime(2026, 12, 11, 7, 40, tzinfo=KST), ["A", "A2"])
+        for name in ("기준 A", "기준 A2"):  # predict_today 와 같은 값(시간 규칙·학습 마감 그대로)
+            f = slot["pred"][name]
+            assert f["prob"] == entry["prob_up"][name]
+            assert (f["gap"], f["glow"], f["ghigh"]) == tuple(entry["price"][name][k] for k in ("gap", "low", "high"))
+            assert f["open"] is None  # 12-10 종가는 아직 공개 전 → 갭 % 만
+    finally:
+        conn.close()
+
+
+def test_backtest_uses_only_data_known_at_month_start(records, tmp_path):
+    """10월 과거 재현은 9월 마지막 거래일(embargo)과 그 뒤 값이 바뀌어도 같고, 그 전 학습 값이 바뀌면 달라진다."""
+    oct_day = datetime.date(2026, 10, 15)
+    last_sep = previous_business_day(datetime.date(2026, 10, 1))
+
+    def forecast(mutate=None):
+        db = tmp_path / f"copy-{mutate}.sqlite"
+        shutil.copy(records / "data" / "kstock.sqlite", db)
+        with sqlite3.connect(db) as conn:
+            if mutate:
+                conn.execute("UPDATE raw_prices SET open = open * 1.5 WHERE code='005930' AND date=?", (mutate,))
+            result = data.backtest(conn, "005930", NOW, datetime.date(2026, 12, 10))
+        conn.close()
+        f = result[oct_day.isoformat()]["기준 A2"]
+        return f["prob"], f["gap"], f["glow"], f["ghigh"]
+
+    base = forecast()
+    assert forecast(last_sep.isoformat()) == base  # 10월 첫 T0 에는 아직 모르는 정답
+    assert forecast(oct_day.isoformat()) == base  # 예측하는 날 자신
+    assert forecast(previous_business_day(last_sep).isoformat()) != base  # 학습에 든 날
+
+
+def test_backtest_cache_is_outside_records(records, tmp_path, monkeypatch):
+    before = sorted(p.relative_to(records) for p in records.rglob("*"))
+    cache = tmp_path / "cache"
+    first = data.load_backtest(records, cache, NOW)
+    assert len(list(cache.glob("backtest-*.json"))) == 1
+    assert sorted(p.relative_to(records) for p in records.rglob("*")) == before  # 기록 폴더는 그대로
+    monkeypatch.setattr(data, "backtest", lambda *a: pytest.fail("캐시가 있으면 다시 계산하지 않는다"))
+    assert data.load_backtest(records, cache, NOW) == first
+    for inside in (records / ".cache", records, records / "data"):
+        with pytest.raises(ValueError, match="밖"):
+            data.load_backtest(records, inside, NOW)
+    assert not (records / ".cache").exists()
+
+
+def test_csp_nonce_is_new_per_response(server):
+    base, _ = server
+    nonces = []
+    for _ in range(2):
+        status, body, headers = get(base, "/target/005930", raw=True)
+        nonce = CSP.match(headers["Content-Security-Policy"]).group(1)
+        assert body.count("<script") == 1 and f"<script nonce='{nonce}'>" in body  # 인라인 스크립트 하나만
+        nonces.append(nonce)
+    assert nonces[0] != nonces[1]
+    for path, method in (("/x", "GET"), ("/pull", "POST")):
+        assert CSP.match(get(base, path, method, raw=True)[2]["Content-Security-Policy"])
+    assert CSP.match(get(base, "/", host="evil.example", raw=True)[2]["Content-Security-Policy"])
+    for banned in ("http://", "https://", "<link", "<img", "@import", "src="):  # 외부 리소스 없음
+        assert banned not in body
+
+
+def test_json_in_script_cannot_break_out(records, tmp_path):
+    evil = "</script><script>alert(1)</script><!--&\u2028"
+    rec = json.loads((records / "predictions/2026/2026-12-10.json").read_text(encoding="utf-8"))
+    (records / "predictions/2026/2026-12-10.json").unlink()
+    write(records, "predictions/2026/2026-12-10.json", dict(rec, status="미실행", reason=evil, targets={}))
+    status, body = ld.render(records, "/target/005930", NOW, "N0nce", {})
+    assert status == 200
+    assert body.count("</script>") == 1 and body.count("<script") == 1 and "<!--" not in body
+    assert "\\u003c/script\\u003e" in body and "\u2028" not in body
+    assert page_data(body)["target"]["real"]["2026-12-10"]["reason"] == evil  # 값은 그대로 돌아온다
+    assert ld.script_json({"a": evil}) == '{"a": "\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script' \
+                                           '\\u003e\\u003c!--\\u0026\\u2028"}'
 
 
 def test_files_and_unknown_paths(server):
@@ -176,15 +324,7 @@ def test_idle_connection_does_not_block_other_requests(server):
         idle.close()
 
 
-def test_every_response_has_csp(server):
-    base, _ = server
-    for path, method in (("/", "GET"), ("/target/005930", "GET"), ("/x", "GET"), ("/pull", "POST")):
-        _, _, headers = get(base, path, method, raw=True)
-        assert headers["Content-Security-Policy"] == "default-src 'none'; style-src 'unsafe-inline'"
-    _, _, headers = get(base, "/", host="evil.example", raw=True)
-    assert headers["Content-Security-Policy"] == "default-src 'none'; style-src 'unsafe-inline'"
-    # 그래프는 인라인 SVG 요소(CSP 의 img-src 와 무관)이고 외부 참조·스크립트·style 속성 밖 리소스가 없다
-    body = get(base, "/target/005930")[1]
-    assert "<svg" in body and "<polyline" in body and "<circle" in body
-    for banned in ("<script", "<img", "<link", "src=", "url(", "xlink:href", "@import"):
-        assert banned not in body
+def test_main_refuses_cache_inside_records(records, capsys):
+    with pytest.raises(SystemExit):
+        ld.main(["--records", str(records), "--cache", str(records / ".cache"), "--port", "0"])
+    assert "밖" in capsys.readouterr().err

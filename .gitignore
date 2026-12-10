@@ -8,3 +8,4 @@ records/
 *.sqlite
 *.db
 .pytest_cache/
+.cache/
