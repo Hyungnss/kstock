@@ -16,6 +16,8 @@
 - 예측가(계획서 2장): 같은 학습(T0 까지의 완료 라벨 갭률)으로 PRICE_PREDICTORS 의 (갭률, 80% 아래, 위)를
   price 에 남긴다. 전날 종가는 보통 T 에 아직 없으므로(다음 날 13:00 공개) 가격은 채점 때 만든다.
   T 에 전날 종가가 손에 있으면 prev_close 에 남긴다(브리핑이 원 단위로 쓴다). 없으면 None.
+- 예측기: 기본 기준 A 와 기준 A2(최근 60개 완료일) 둘 다. A2 는 완료일이 60개가 안 되면 '학습 부족'으로
+  확률·예측가를 None 으로 두고 이유를 error·price_error 에 남긴다(A 는 그대로 예측).
 - 입력 요약: 대상별로 T 에 손에 있던 행을 날짜 순으로 sha256 한 값(input_sha256)을 남긴다(계획서 4-6).
 - 기록(계획서 4-6, 고칠 수 없음): <out-dir>/predictions/YYYY/X.json 새 파일 하나. 이미 있으면 덮어쓰지 않고 실패(종료 코드 1).
   채점(다음 날 결과)은 나중에 scores/ 에 따로 붙인다.
@@ -39,13 +41,13 @@ sys.path.insert(0, str(ROOT))
 
 from kstock import labels, store  # noqa: E402
 from kstock.availability import KST, is_business_day, previous_business_day, usable_at  # noqa: E402
-from kstock.price import GapMedian, gaps_from_labels  # noqa: E402
-from kstock.walkforward import AlwaysUp  # noqa: E402
+from kstock.price import GapMedian, RecentGapMedian, gaps_from_labels  # noqa: E402
+from kstock.walkforward import AlwaysUp, RecentUp  # noqa: E402
 
 TARGETS = (("datagokr_index", "코스피"), ("datagokr_index", "코스닥"), ("datagokr_stock", "005930"),
            ("datagokr_stock", "000660"), ("datagokr_stock", "042700"))
-PREDICTORS = {"A": AlwaysUp}  # 모델·기준 D 는 여기에 더한다. fit(train, outcomes) / predict(dates) / name
-PRICE_PREDICTORS = {"A": GapMedian}  # 예측가. fit(train, gaps) / predict(dates) -> (갭률, 아래, 위)
+PREDICTORS = {"A": AlwaysUp, "A2": RecentUp}  # 모델·기준 D 는 여기에 더한다. fit(train, outcomes) / predict / name
+PRICE_PREDICTORS = {"A": GapMedian, "A2": RecentGapMedian}  # 예측가. fit(train, gaps) / predict -> (갭률, 아래, 위)
 T_TIME = datetime.time(7, 40)
 DEADLINE_TIME = datetime.time(8, 50)
 OUTCOME = {labels.UP: 1, labels.DOWN: 0, labels.FLAT: None}
@@ -60,7 +62,7 @@ def parse_args(argv):
     parser.add_argument("--date", type=datetime.date.fromisoformat, default=None, help="예측일 X (기본: 오늘 KST)")
     parser.add_argument("--now", type=datetime.datetime.fromisoformat, default=None,
                         help="실행 시각 (시간대 포함 ISO, 기본: 지금). 시험용")
-    parser.add_argument("--predictors", nargs="+", choices=sorted(PREDICTORS), default=["A"])
+    parser.add_argument("--predictors", nargs="+", choices=sorted(PREDICTORS), default=["A", "A2"])
     parser.add_argument("--kstock-commit", default=None, help="기록할 kstock 커밋 (기본: git rev-parse HEAD)")
     args = parser.parse_args(argv)
     if args.now is not None and args.now.tzinfo is None:
