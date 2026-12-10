@@ -13,6 +13,8 @@
 - 예측가(계획서 2장): 기준 A(학습 구간 갭률 중앙값, 80% 구간 = 10%·90% 분위)를 같은 walk-forward 로 돌려
   MAE(%, 실제 시가 대비)를 기준 '갭 0'(전날 종가 그대로)과 짝 비교하고, 80% 구간 적중 비율을 본다.
   기준 'EWY 변화율'은 미국 시세 출처가 정해질 때까지 '미정'으로만 적는다.
+  진단: 80% 구간 적중 비율을 연도별, 그리고 최근 변동성(학습 구간 마지막 RECENT_DAYS 개 갭률 절대값의 평균,
+  즉 T0 까지 자료) 삼분위별로 나눠 보인다. 삼분위 경계는 채점한 날 전체에서 정한 것이라 나눠 보기 용도일 뿐이다.
 - 보고서에는 가격에서 나온 값이 들어가므로 파일로만 쓴다(비공개 저장소용). 화면에는 쓴 대상 수만 낸다.
 - DB 는 읽기 전용으로 연다(예전 DB 이전 같은 쓰기를 하지 않음).
 """
@@ -23,6 +25,7 @@ import datetime
 import sqlite3
 import sys
 from pathlib import Path
+from statistics import quantiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -48,6 +51,7 @@ class CoinFlip:
 
 PREDICTORS = {"A": AlwaysUp, "coin": CoinFlip}
 OUTCOME = {labels.UP: 1, labels.DOWN: 0, labels.FLAT: None}
+RECENT_DAYS = 20  # 진단용 최근 변동성: 학습 구간 마지막 20개 갭률
 
 
 def parse_args(argv):
@@ -163,10 +167,38 @@ def run_price(source, code, label_list, min_train):
     by_date = {lb.date: lb for lb in label_list}
     scored = {}
     for split in monthly_splits([lb.date for lb in label_list], min_train=min_train):
-        model = price.GapMedian().fit(split.train, {d: gaps[d] for d in split.train if d in gaps})  # 학습 날짜만
+        train_gaps = {d: gaps[d] for d in split.train if d in gaps}  # 학습 날짜만(T0 까지 공개된 정답)
+        model = price.GapMedian().fit(split.train, train_gaps)
+        recent = [abs(train_gaps[d]) for d in sorted(train_gaps)[-RECENT_DAYS:]]
+        recent_vol = sum(recent) / len(recent)
         for day, forecast in model.predict([d for d in split.test if d in gaps]).items():
-            scored[day] = price.score_price(by_date[day], forecast, source, code)
+            scored[day] = dict(price.score_price(by_date[day], forecast, source, code), recent_vol=recent_vol)
     return scored
+
+
+def coverage_by_year(scored):
+    """[(연도, n, 적중 비율)]."""
+    years = {}
+    for day, s in scored.items():
+        years.setdefault(day.year, []).append(s["in_interval"])
+    return [(y, len(v), sum(v) / len(v)) for y, v in sorted(years.items())]
+
+
+def coverage_by_volatility(scored, groups=3):
+    """최근 변동성 분위 묶음별 [(이름, 아래 경계, 위 경계, n, 적중 비율)]. 값이 groups 개보다 적으면 빈 목록."""
+    vols = sorted(s["recent_vol"] for s in scored.values())
+    if len(set(vols)) < groups:
+        return []
+    cuts = quantiles(vols, n=groups, method="inclusive")
+    names = ("낮음", "중간", "높음") if groups == 3 else tuple(str(i + 1) for i in range(groups))
+    rows = []
+    for i in range(groups):
+        lo, hi = (cuts[i - 1] if i else vols[0]), (cuts[i] if i < groups - 1 else vols[-1])
+        inside = [s["in_interval"] for s in scored.values()
+                  if (i == 0 or s["recent_vol"] > lo) and (i == groups - 1 or s["recent_vol"] <= hi)]
+        if inside:
+            rows.append((names[i], lo, hi, len(inside), sum(inside) / len(inside)))
+    return rows
 
 
 def price_section(scored, n_boot):
@@ -182,7 +214,13 @@ def price_section(scored, n_boot):
         f"[{mae['ci_low']:.4f}, {mae['ci_high']:.4f}] | {mae['verdict']} |",
         "| EWY 변화율 | - | - | - | - | - | 미정 (미국 시세 출처 미정) |", "",
         "| 80% 구간 적중 | n | 비율 | 95% 구간 | 판정 |", "|---|---|---|---|---|",
-        f"| 기준 A | {cov['n']} | {cov['rate']:.4f} | [{cov['ci_low']:.4f}, {cov['ci_high']:.4f}] | {cov['verdict']} |"]
+        f"| 기준 A | {cov['n']} | {cov['rate']:.4f} | [{cov['ci_low']:.4f}, {cov['ci_high']:.4f}] | {cov['verdict']} |",
+        "", "80% 구간 적중 진단: 연도별", "", "| 연도 | n | 비율 |", "|---|---|---|",
+        *(f"| {y} | {n} | {r:.4f} |" for y, n, r in coverage_by_year(scored)),
+        "", f"80% 구간 적중 진단: 최근 변동성(학습 구간 마지막 {RECENT_DAYS}개 갭률 절대값 평균, T0 까지 자료) 삼분위별",
+        "", "| 변동성 | 범위(%) | n | 비율 |", "|---|---|---|---|",
+        *([f"| {name} | {lo * 100:.3f} ~ {hi * 100:.3f} | {n} | {r:.4f} |"
+           for name, lo, hi, n, r in coverage_by_volatility(scored)] or ["| - | - | 0 | - |"])]
 
 
 def build_report(conn, now, names, min_train=20, n_boot=2000, targets=TARGETS):
