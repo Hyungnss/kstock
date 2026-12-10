@@ -15,6 +15,7 @@ import datetime
 import html
 import http.server
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -197,8 +198,20 @@ def index_page(records, conn, now, min_days, pull, message=""):
             + f"<h2>비교표</h2><ul>{links(evals) or '<li>없음</li>'}</ul><h2>브리핑</h2><ul>{links(briefs) or '<li>없음</li>'}</ul>")
 
 
+PULL_TIMEOUT = 60  # 초. 네트워크나 인증 대기로 멈추지 않게 한다
+CSP = "default-src 'none'; style-src 'unsafe-inline'"  # 인라인 SVG·style 만 허용, 스크립트·외부 리소스 없음
+
+
 def git_pull(records):
-    out = subprocess.run(["git", "-C", str(records), "pull", "--ff-only"], capture_output=True, text=True)
+    """git pull --ff-only. 입력을 기다리지 않고(stdin 막음, 인증 프롬프트 끔) 60초 넘으면 실패로 본다."""
+    try:
+        out = subprocess.run(["git", "-C", str(records), "pull", "--ff-only"], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=PULL_TIMEOUT,
+                             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        return f"새로 받기 실패 ({PULL_TIMEOUT}초 안에 끝나지 않음)"
+    except FileNotFoundError:
+        return "새로 받기 실패 (git 을 찾을 수 없음)"
     return "새로 받기 완료" if out.returncode == 0 else f"새로 받기 실패 (종료 코드 {out.returncode})"
 
 
@@ -232,6 +245,7 @@ def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pu
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Security-Policy", CSP)
             for k, v in headers:
                 self.send_header(k, v)
             self.end_headers()
@@ -239,6 +253,12 @@ def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pu
 
         def _local(self):  # 다른 사이트가 이름을 바꿔 붙는 것(DNS rebinding)을 막는다
             return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
+
+        def _same_origin(self):  # 다른 사이트의 폼이 POST 를 보내는 것(CSRF)을 막는다
+            site, origin = self.headers.get("Sec-Fetch-Site"), self.headers.get("Origin")
+            if site is None and origin is None:
+                return False
+            return site in (None, "same-origin") and origin in (None, f"http://{self.headers.get('Host')}")
 
         def do_GET(self):
             if not self._local():
@@ -248,7 +268,7 @@ def make_server(records, port, now=None, min_days=score_predictions.MIN_DAYS, pu
                                min_days, pull, msg))
 
         def do_POST(self):
-            if not self._local() or not pull or self.path != "/pull":
+            if not self._local() or not self._same_origin() or not pull or self.path != "/pull":
                 return self._send(403, "")
             Handler.message = git_pull(records)
             self._send(303, "", [("Location", "/")])

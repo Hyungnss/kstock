@@ -38,16 +38,18 @@ def server(tmp_path):
     srv.server_close()
 
 
-def get(port, path, method="GET", host=None):
-    """127.0.0.1 의 시험 서버에만 붙는다(conftest 의 urlopen 차단과 별개). 303 이면 Location 을 따라간다."""
+def get(port, path, method="GET", host=None, headers=None, raw=False):
+    """127.0.0.1 의 시험 서버에만 붙는다(conftest 의 urlopen 차단과 별개). 303 이면 Location 을 따라간다.
+
+    raw 면 (상태, 본문, 응답 헤더) 를 돌려준다."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
-        conn.request(method, path, headers={"Host": host} if host else {})
+        conn.request(method, path, headers={**({"Host": host} if host else {}), **(headers or {})})
         res = conn.getresponse()
         body = res.read().decode("utf-8")
         if res.status == 303:
-            return get(port, res.getheader("Location"))
-        return res.status, body
+            return get(port, res.getheader("Location"), raw=raw)
+        return (res.status, body, res.headers) if raw else (res.status, body)
     finally:
         conn.close()
 
@@ -106,9 +108,51 @@ def test_pull_button_runs_git_pull(server, monkeypatch, tmp_path):
     base = srv.server_port
     try:
         assert "새로 받기" in get(base, "/")[1]
-        status, body = get(base, "/pull", "POST")  # 303 → / 로 따라감
+        status, body = get(base, "/pull", "POST", headers={"Origin": f"http://127.0.0.1:{base}",
+                                                          "Sec-Fetch-Site": "same-origin"})  # 303 → / 로 따라감
         assert status == 200 and "새로 받기 완료" in body
         assert calls == [["git", "-C", str(root), "pull", "--ff-only"]]
+        # 같은 출처가 아니거나 출처 표시가 없으면 git pull 을 부르지 않는다
+        for headers in ({}, {"Origin": "http://evil.example"}, {"Origin": "null"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                        {"Origin": f"http://127.0.0.1:{base}", "Sec-Fetch-Site": "cross-site"},
+                        {"Origin": f"http://localhost:{base}"}):  # Host 는 127.0.0.1 → 다른 출처
+            assert get(base, "/pull", "POST", headers=headers)[0] == 403
+        assert get(base, "/pull", "POST", headers={"Sec-Fetch-Site": "same-origin"})[0] == 200
+        assert len(calls) == 2
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_git_pull_does_not_hang(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        raise ld.subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(ld.subprocess, "run", fake_run)
+    assert ld.git_pull(tmp_path) == "새로 받기 실패 (60초 안에 끝나지 않음)"
+    assert seen["stdin"] is ld.subprocess.DEVNULL and seen["timeout"] == 60
+    assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+    def no_git(cmd, **kw):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(ld.subprocess, "run", no_git)
+    assert ld.git_pull(tmp_path) == "새로 받기 실패 (git 을 찾을 수 없음)"
+
+
+def test_every_response_has_csp(server):
+    base, _ = server
+    for path, method in (("/", "GET"), ("/target/005930", "GET"), ("/x", "GET"), ("/pull", "POST")):
+        _, _, headers = get(base, path, method, raw=True)
+        assert headers["Content-Security-Policy"] == "default-src 'none'; style-src 'unsafe-inline'"
+    _, _, headers = get(base, "/", host="evil.example", raw=True)
+    assert headers["Content-Security-Policy"] == "default-src 'none'; style-src 'unsafe-inline'"
+    # 그래프는 인라인 SVG 요소(CSP 의 img-src 와 무관)이고 외부 참조·스크립트·style 속성 밖 리소스가 없다
+    body = get(base, "/target/005930")[1]
+    assert "<svg" in body and "<polyline" in body and "<circle" in body
+    for banned in ("<script", "<img", "<link", "src=", "url(", "xlink:href", "@import"):
+        assert banned not in body
