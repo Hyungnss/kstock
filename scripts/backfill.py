@@ -40,6 +40,8 @@ def parse_args(argv):
     parser.add_argument("--end", type=_date, default=None, help="끝일 YYYY-MM-DD (기본: 마지막 공개일)")
     parser.add_argument("--last-business-days", type=int, default=None, metavar="N",
                         help="끝일까지 최근 N 영업일만 받는다(--begin 무시). 매일 수집용")
+    parser.add_argument("--dashboard", action="store_true",
+                        help="커밋 전에 기록 저장소 README.md 대시보드(scripts/dashboard.py)를 갱신해 같은 커밋에 넣는다")
     parser.add_argument("--skip-holiday", action="store_true",
                         help="오늘(KST)이 KRX 휴장일이면 아무것도 하지 않고 성공(0)으로 끝낸다")
     args = parser.parse_args(argv)
@@ -161,6 +163,14 @@ def main(argv=None, client=None, treasury_transport=None, now=None, sleep=time.s
         print(format_result(name, r))
     total = {k: sum(r[k] for r in results.values()) for k in ("inserted", "revised")}
     message = f"backfill {begin} ~ {end} (inserted {total['inserted']}, revised {total['revised']})"
+    if args.dashboard:  # README 도 같은 커밋에(commit_and_push 는 스테이지 전체를 본다)
+        try:
+            import dashboard
+            (args.repo / "README.md").write_text(dashboard.build_dashboard(args.repo, now), encoding="utf-8",
+                                                 newline="\n")
+            records_git.git(args.repo, "add", "--", "README.md")
+        except Exception as e:  # noqa: BLE001  대시보드가 실패해도 받은 자료는 커밋한다(종류 이름만)
+            print(f"대시보드 갱신 실패: {type(e).__name__}", file=sys.stderr)
     try:
         commit = records_git.commit_and_push(args.repo, message)
     except records_git.RecordsGitError as e:
