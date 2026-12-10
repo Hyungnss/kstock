@@ -88,7 +88,7 @@ def render(records, path, now, nonce, backtest=None, pull=False, message=""):
     files = {p.relative_to(records).as_posix() for found in report_files(records) for p in found}
     conn = data.connect(records)
     try:
-        payload = {"ticker": data.ticker(records, conn, now, backtest or {}), "target": None}
+        payload = {"ticker": data.ticker(records, conn, now), "target": None}
         if path == "/" or (path.startswith("/target/") and path[8:] in NAMES):
             code = path[8:] if path != "/" else data.TARGETS[0][1]
             payload["target"] = data.target_data(records, conn, code, now, backtest or {})

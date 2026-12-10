@@ -111,20 +111,58 @@ def test_target_data_real_and_backtest_are_separate(server):
     a2 = t["real"]["2026-12-10"]["기준 A2"]
     # 기록의 전날 종가 71,000 과 갭 0 → 호가 단위 가격 71,000, 구간 -1.41%·+1.27% → 70,000·71,900
     assert (a2["prob"], a2["open"], a2["low"], a2["high"]) == (0.452, 71_000, 70_000, 71_900)
-    assert t["bt"] and all(p["src"] == "bt" and set(p) == {"src", "기준 A2"} for p in t["bt"].values())
+    assert t["bt"] and all(p["src"] == "bt" and set(p) <= {"src", "기준 A", "기준 A2"} for p in t["bt"].values())
+    assert sum("기준 A2" in p for p in t["bt"].values()) and sum("기준 A" in p for p in t["bt"].values())
     assert max(t["bt"]) < "2026-12-10" and not set(t["bt"]) & set(t["real"])  # 실제 기록 시작 전만, 겹치지 않음
-    assert t["next"] == {"date": "2026-12-10", "src": "real", "pred": t["real"]["2026-12-10"]}
-    scored = [p["기준 A2"] for p in t["bt"].values() if "err" in p["기준 A2"]]
-    assert scored and all(isinstance(p["inside"], bool) for p in scored)
+    # 12-10 14:30 이면 다음 거래일은 12-11(기록 없음 → 미리보기), 마지막 일봉(12-09)과 사이의 12-10 은 시세 미공개
+    assert t["next"]["date"] == "2026-12-11" and t["next"]["src"] == "preview" and t["pending"] == ["2026-12-10"]
+    assert t["next"]["pred"]["src"] == "preview" and {"기준 A", "기준 A2"} <= set(t["next"]["pred"])
+    opens = {c[0]: c[1] for c in t["candles"]}
+    scored = {d: p["기준 A2"] for d, p in t["bt"].items() if "err" in p.get("기준 A2", {})}
+    assert scored and all(isinstance(p["inside"], bool) for p in scored.values())
+    for d, p in scored.items():  # 오차 = (실제 - 예상) / 실제 × 100
+        assert p["err"] == pytest.approx((opens[d] - p["open"]) / opens[d] * 100)
     names = {s["name"] for s in t["stats"]["real"]}, {s["name"] for s in t["stats"]["bt"]}
-    assert names == ({"기준 A", "기준 A2"}, {"기준 A2"})
-    # 코스피: 12-09 일봉이 없어 다음 칸은 12-09(과거 재현), 12-10 실제 기록은 전날 종가를 몰라 갭 % 만
+    assert names == ({"기준 A", "기준 A2"}, {"기준 A", "기준 A2"})
+    # 코스피: 12-08 까지만 있어 12-09·12-10 이 시세 미공개, 12-10 실제 기록은 전날 종가를 몰라 갭 % 만
     k = page_data(get(base, "/target/%EC%BD%94%EC%8A%A4%ED%94%BC")[1])["target"]
-    assert k["next"]["date"] == "2026-12-09" and k["next"]["src"] == "bt" and k["next"]["pred"]["src"] == "bt"
+    assert k["pending"] == ["2026-12-09", "2026-12-10"] and k["next"]["date"] == "2026-12-11"
     real = k["real"]["2026-12-10"]["기준 A"]
     assert real["gap"] == 0.001 and real["open"] is None and real["low"] is None
     ticker = {x["code"]: x for x in page_data(get(base, "/")[1])["ticker"]}
-    assert ticker["005930"]["next"]["src"] == "real" and ticker["코스피"]["next"]["src"] == "bt"
+    assert ticker["005930"]["next"]["src"] == "preview" and ticker["005930"]["next"]["date"] == "2026-12-11"
+
+
+@pytest.mark.parametrize("now, expected", [
+    ("2026-12-10T08:59+09:00", "2026-12-10"),  # 거래일 시가 전이면 오늘
+    ("2026-12-10T09:00+09:00", "2026-12-11"),
+    ("2026-12-10T14:30+09:00", "2026-12-11"),
+    ("2026-12-11T20:00+09:00", "2026-12-14"),  # 금요일 저녁 → 월요일
+    ("2026-12-12T08:00+09:00", "2026-12-14"),  # 토요일
+    ("2026-12-24T16:00+09:00", "2026-12-28"),  # 성탄절(휴장)과 주말을 건너뜀
+])
+def test_next_target_day(now, expected):
+    assert data.next_target_day(datetime.datetime.fromisoformat(now)).isoformat() == expected
+
+
+def test_next_slot_uses_real_record_then_preview_same_as_predict_today(records):
+    import predict_today
+    conn = data.connect(records)
+    try:
+        morning = datetime.datetime(2026, 12, 10, 8, 0, tzinfo=KST)  # 12-10 기록이 있는 날 시가 전
+        slot = data.next_slot(records, conn, "005930", data.real_predictions(records, conn, "005930", morning), morning)
+        assert slot["date"] == "2026-12-10" and slot["src"] == "real" and slot["pred"]["기준 A2"]["prob"] == 0.452
+        slot = data.next_slot(records, conn, "005930", {}, NOW)
+        x = datetime.date(2026, 12, 11)
+        entry = predict_today.predict_target(conn, "datagokr_stock", "005930", x,
+                                             datetime.datetime(2026, 12, 11, 7, 40, tzinfo=KST), ["A", "A2"])
+        for name in ("기준 A", "기준 A2"):  # predict_today 와 같은 값(시간 규칙·학습 마감 그대로)
+            f = slot["pred"][name]
+            assert f["prob"] == entry["prob_up"][name]
+            assert (f["gap"], f["glow"], f["ghigh"]) == tuple(entry["price"][name][k] for k in ("gap", "low", "high"))
+            assert f["open"] is None  # 12-10 종가는 아직 공개 전 → 갭 % 만
+    finally:
+        conn.close()
 
 
 def test_backtest_uses_only_data_known_at_month_start(records, tmp_path):

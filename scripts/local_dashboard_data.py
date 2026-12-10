@@ -3,8 +3,12 @@
 - 일봉: data/kstock.sqlite 의 raw_prices (시가·고가·저가·종가·거래량).
 - 실제 기록 예측: predictions/ 의 기록(기준 A·A2). 원 단위 가격은 DB 의 전 거래일 종가와 price.price_from_gap
   (그날 호가 단위 반올림)으로 만든다. 전 거래일 종가가 아직 DB 에 없으면 갭 % 만 둔다.
+- 다음 거래일(next_target_day): 아직 시가(09:00)가 나오지 않은 가장 이른 KRX 거래일. predict_today 는 예측일 X 의
+  T(07:40)에 X 를 예측하므로, 오늘이 거래일이고 09:00 전이면 오늘, 아니면 오늘 다음 거래일이다.
+  그날의 실제 기록이 있으면 그것(src 'real'), 없으면 predict_today.predict_target 을 그대로 불러(T = X 07:40,
+  T 에 손에 있던 행, 학습 마감 = X 달 첫 거래일 07:40) '미리보기(기록 아님)'를 만든다(src 'preview'). 기록은 쓰지 않는다.
 - 과거 재현(백테스트): 실제 기록이 시작되기 전 날짜만. eval_report 와 같은 매월 재학습 walk-forward
-  (embargo 1, 학습 날짜의 정답만)로 기준 A2 방향 확률과 예측가를 다시 계산한다. 실제 기록과 섞지 않는다(src 'bt').
+  (embargo 1, 학습 날짜의 정답만)로 기준 A·A2 방향 확률과 예측가를 다시 계산한다. 실제 기록과 섞지 않는다(src 'bt').
   시작할 때 한 번 계산하고 기록 저장소 밖 캐시 폴더에 JSON 으로 둔다. 캐시 키는 DB 내용 해시와 계산 판(BACKTEST_VERSION).
 """
 
@@ -19,18 +23,22 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import predict_today  # noqa: E402
 import score_predictions  # noqa: E402
 from kstock import labels, price  # noqa: E402
 from kstock.availability import KST, is_business_day, next_business_day, previous_business_day  # noqa: E402
-from kstock.walkforward import RecentUp, monthly_splits, train_outcomes  # noqa: E402
+from kstock.walkforward import AlwaysUp, RecentUp, monthly_splits, train_outcomes  # noqa: E402
 
 TARGETS = (("datagokr_index", "코스피"), ("datagokr_index", "코스닥"), ("datagokr_stock", "005930"),
            ("datagokr_stock", "000660"), ("datagokr_stock", "042700"))
 NAMES = {"코스피": "코스피", "코스닥": "코스닥", "005930": "삼성전자", "000660": "SK하이닉스", "042700": "한미반도체"}
 SOURCES = dict((code, source) for source, code in TARGETS)
 MAIN, OTHER = "기준 A2", "기준 A"  # 화면의 주 예측기와 비교용
-BACKTEST_VERSION = 1  # 과거 재현 계산을 바꾸면 올린다(캐시 무효화)
+BACKTEST_VERSION = 2  # 과거 재현 계산을 바꾸면 올린다(캐시 무효화)
 OUTCOME = {labels.UP: 1, labels.DOWN: 0, labels.FLAT: None}
+OPEN_TIME = datetime.time(9, 0)  # KRX 정규장 시가
+BT_MODELS = ((MAIN, RecentUp, price.RecentGapMedian), (OTHER, AlwaysUp, price.GapMedian))
+_preview_cache = {}
 
 
 def connect(records):
@@ -63,7 +71,7 @@ def _forecast(code, day, prev_close, prob, f, label=None, always_up=False):
     if label is not None and label.status == labels.READY:
         if f is not None:
             s = price.score_price(label, f, SOURCES[code], code)
-            out.update(err=(s["open"] - label.open) / label.open * 100, inside=s["in_interval"])
+            out.update(err=(label.open - s["open"]) / label.open * 100, inside=s["in_interval"])  # 실제 - 예상
         if prob is not None and label.direction != labels.FLAT:
             out["hit"] = (always_up or prob >= 0.5) == (label.direction == labels.UP)
     return out
@@ -74,26 +82,75 @@ def _prev_close(conn, code, day):
     return row[1] if row and row[1] else None
 
 
+def _item(code, day, entry, names, conn, now, src):
+    """기록(또는 미리보기) 한 대상의 예측을 화면용 묶음으로. 전 거래일 종가는 기록 값, 없으면 DB 값."""
+    prev = entry.get("prev_close") or _prev_close(conn, code, day)
+    label = labels.make_label(conn, SOURCES[code], code, day, now) if conn is not None else None
+    item = {"src": src, "status": "예측"}
+    for name in names:
+        f = (entry.get("price") or {}).get(name)
+        item[name] = _forecast(code, day, prev, entry.get("prob_up", {}).get(name),
+                               (f["gap"], f["low"], f["high"]) if f else None, label, name == OTHER)
+    return item
+
+
 def real_predictions(records, conn, code, now):
     """실제 기록. {날짜 문자열: {"src": "real", "status", 예측기 이름: 예측 묶음}}."""
     out = {}
     for path in sorted((records / "predictions").glob("*/*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
-        day = datetime.date.fromisoformat(record["x"])
         entry = record.get("targets", {}).get(code)
         if record.get("status") != "예측":
             out[record["x"]] = {"src": "real", "status": record.get("status"), "reason": record.get("reason", "")}
-            continue
-        if entry is None:
-            continue
-        prev = entry.get("prev_close") or _prev_close(conn, code, day)
-        label = labels.make_label(conn, SOURCES[code], code, day, now) if conn is not None else None
-        item = {"src": "real", "status": "예측"}
-        for name in record.get("predictors", []):
-            f = (entry.get("price") or {}).get(name)
-            item[name] = _forecast(code, day, prev, entry.get("prob_up", {}).get(name),
-                                   (f["gap"], f["low"], f["high"]) if f else None, label, name == OTHER)
-        out[record["x"]] = item
+        elif entry is not None:
+            out[record["x"]] = _item(code, datetime.date.fromisoformat(record["x"]), entry,
+                                     record.get("predictors", []), conn, now, "real")
+    return out
+
+
+def next_target_day(now):
+    """아직 시가가 나오지 않은 가장 이른 거래일(predict_today 의 예측일 X 규칙: X 의 07:40 에 X 를 예측)."""
+    now = now.astimezone(KST)
+    today = now.date()
+    if is_business_day(today) and now.time() < OPEN_TIME:
+        return today
+    return next_business_day(today)
+
+
+def preview(records, conn, code, x):
+    """predict_today 와 같은 계산의 미리보기(기록 아님). 같은 DB·날짜면 다시 계산하지 않는다."""
+    db = records / "data" / "kstock.sqlite"
+    stat = db.stat() if db.exists() else None
+    key = (str(db.resolve()), code, x, stat and (stat.st_mtime_ns, stat.st_size))
+    if key not in _preview_cache:
+        t = datetime.datetime.combine(x, predict_today.T_TIME, tzinfo=KST)
+        names = [predict_today.PREDICTORS[n].name for n in ("A", "A2")]
+        entry = predict_today.predict_target(conn, SOURCES[code], code, x, t, ["A", "A2"])
+        _preview_cache[key] = (entry, names)
+    entry, names = _preview_cache[key]
+    item = _item(code, x, entry, names, conn, datetime.datetime.combine(x, predict_today.T_TIME, tzinfo=KST), "preview")
+    if entry.get("error"):
+        item["reason"] = entry["error"]
+    return item
+
+
+def next_slot(records, conn, code, real, now):
+    """다음 거래일과 그 예측: 실제 기록이 있으면 그것, 없으면 미리보기(DB 가 없으면 None)."""
+    day = next_target_day(now)
+    if day.isoformat() in real:
+        return {"date": day.isoformat(), "src": "real", "pred": real[day.isoformat()]}
+    pred = preview(records, conn, code, day) if conn is not None else None
+    return {"date": day.isoformat(), "src": "preview" if pred else None, "pred": pred}
+
+
+def pending_days(rows, day):
+    """마지막 일봉 다음부터 day 전까지의 거래일(시세가 아직 공개되지 않은 날)."""
+    if not rows:
+        return []
+    out, d = [], next_business_day(datetime.date.fromisoformat(rows[-1][0]))
+    while d < datetime.date.fromisoformat(day):
+        out.append(d.isoformat())
+        d = next_business_day(d)
     return out
 
 
@@ -123,15 +180,20 @@ def backtest(conn, code, now, before):
     closes = {datetime.date.fromisoformat(r[0]): r[4] for r in rows}
     out = {}
     for split in monthly_splits([lb.date for lb in label_list], min_train=20):
-        try:
-            prob_model = RecentUp().fit(split.train, train_outcomes(split.train, outcomes))  # 학습 날짜 정답만
-            gap_model = price.RecentGapMedian().fit(split.train, {d: gaps[d] for d in split.train if d in gaps})
-        except ValueError:  # 학습 부족 달은 건너뜀
-            continue
+        train_gaps = {d: gaps[d] for d in split.train if d in gaps}  # 학습 날짜 정답만
+        fitted = {}
+        for name, prob_cls, gap_cls in BT_MODELS:
+            try:
+                fitted[name] = (prob_cls().fit(split.train, train_outcomes(split.train, outcomes)).prob,
+                                gap_cls().fit(split.train, train_gaps))
+            except ValueError:  # 학습 부족 달은 그 예측기만 건너뜀
+                continue
         for day in split.test:
-            f = gap_model.predict([day])[day]
-            out[day.isoformat()] = {"src": "bt", MAIN: _forecast(code, day, closes.get(previous_business_day(day)),
-                                                                 prob_model.prob, f, by_day.get(day))}
+            prev = closes.get(previous_business_day(day))
+            item = {name: _forecast(code, day, prev, prob, gap_model.predict([day])[day], by_day.get(day), name == OTHER)
+                    for name, (prob, gap_model) in fitted.items()}
+            if item:
+                out.setdefault(day.isoformat(), {"src": "bt"}).update(item)
     return out
 
 
@@ -172,32 +234,20 @@ def _stats(items, name):
             "cover": sum(inside) / len(inside) if inside else None}
 
 
-def next_slot(rows, real, bt):
-    """차트 오른쪽 끝 '다음 거래일': 마지막 일봉 다음 영업일과 그날의 예측.
-
-    실제 기록이 있으면 그것(src 'real'), 없고 실제 기록 시작 전 날이면 과거 재현(src 'bt'), 둘 다 없으면 pred None.
-    """
-    if not rows:
-        return None
-    day = next_business_day(datetime.date.fromisoformat(rows[-1][0])).isoformat()
-    if day in real:
-        return {"date": day, "src": "real", "pred": real[day]}
-    return {"date": day, "src": "bt" if day in bt else None, "pred": bt.get(day)}
-
-
 def target_data(records, conn, code, now, bt):
     """품목 화면 데이터(페이지에 JSON 으로 넣는다)."""
     rows = candles(conn, code)
     real = real_predictions(records, conn, code, now)
     bt = {d: p for d, p in (bt.get(code) or {}).items() if d not in real}  # 실제 기록이 있는 날은 넣지 않음
-    stats = {"real": [_stats([p[n] for p in real.values() if n in p], n) for n in (MAIN, OTHER)],
-             "bt": [_stats([p[MAIN] for p in bt.values()], MAIN)]}
+    stats = {key: [_stats([p[n] for p in found.values() if n in p], n) for n in (MAIN, OTHER)]
+             for key, found in (("real", real), ("bt", bt))}
+    nxt = next_slot(records, conn, code, real, now)
     return {"code": code, "name": NAMES[code], "index": SOURCES[code] in price.INDEX_SOURCES,
-            "candles": [list(r) for r in rows], "real": real, "bt": bt, "next": next_slot(rows, real, bt),
+            "candles": [list(r) for r in rows], "real": real, "bt": bt, "next": nxt, "pending": pending_days(rows, nxt["date"]),
             "stats": stats, "main": MAIN, "other": OTHER, "min_days": score_predictions.MIN_DAYS}
 
 
-def ticker(records, conn, now, bt):
+def ticker(records, conn, now):
     """상단 띠: 품목별 최근 종가, 전일 대비, 다음 거래일 예측(주 예측기)."""
     out = []
     for _, code in TARGETS:
@@ -207,10 +257,8 @@ def ticker(records, conn, now, bt):
             item.update(date=rows[-1][0], close=rows[-1][4])
             if len(rows) > 1:
                 item.update(change=rows[-1][4] - rows[-2][4], pct=(rows[-1][4] / rows[-2][4] - 1) * 100)
-        real = real_predictions(records, conn, code, now)
-        slot = next_slot(rows, real, {d: p for d, p in (bt.get(code) or {}).items() if d not in real})
-        if slot:
-            item["next"] = {"date": slot["date"], "src": slot["src"], "pred": (slot["pred"] or {}).get(MAIN),
-                            "status": (slot["pred"] or {}).get("status")}
+        slot = next_slot(records, conn, code, real_predictions(records, conn, code, now), now)
+        item["next"] = {"date": slot["date"], "src": slot["src"], "pred": (slot["pred"] or {}).get(MAIN),
+                        "status": (slot["pred"] or {}).get("status")}
         out.append(item)
     return out

@@ -17,8 +17,9 @@
   const tone = (v) => v == null ? "flat" : v > 0 ? "up" : v < 0 ? "down" : "flat";
   const won = (v, idx) => v == null ? null : price(v, idx) + (idx ? "" : "원");
   // 예상 시가: 전날 종가가 있으면 원 단위와 갭, 없으면 갭 % 만
-  const fOpen = (f, idx) => f.open != null ? `${won(f.open, idx)} (${pct(f.gap * 100)})` : `갭 ${pct(f.gap * 100)}`;
-  const fBand = (f, idx) => f.low != null ? `${price(f.low, idx)} ~ ${price(f.high, idx)}` : `${pct(f.glow * 100)} ~ ${pct(f.ghigh * 100)}`;
+  const fOpen = (f, idx) => f.open != null ? `${won(f.open, idx)} (${pct(f.gap * 100)})` : `전일 종가 미공개 · 예상 갭 ${pct(f.gap * 100)}`;
+  const fBand = (f, idx) => f.low != null ? `${price(f.low, idx)} ~ ${price(f.high, idx)}` : `갭 ${pct(f.glow * 100)} ~ ${pct(f.ghigh * 100)}`;
+  const SRC = {real: "실제 기록", bt: "과거 재현", preview: "미리보기(기록 아님)"};
 
   // 상단 시세 띠
   const strip = document.getElementById("ticker");
@@ -32,7 +33,7 @@
     const fc = el("div", "fc num");
     const n = t.next;
     if (n && n.pred && n.pred.prob != null) {
-      fc.append(`${day(n.date)} ${n.src === "bt" ? "과거 재현" : "예측"} · 오를 확률 `, el("b", tone(n.pred.prob - 0.5), prob(n.pred.prob)), el("br"));
+      fc.append(`${day(n.date)} ${n.src === "real" ? "예측" : SRC[n.src]} · 오를 확률 `, el("b", tone(n.pred.prob - 0.5), prob(n.pred.prob)), el("br"));
       if (n.pred.gap != null) fc.append(`예상 시가 ${fOpen(n.pred, t.index)}`, el("br"), `80% ${fBand(n.pred, t.index)}`);
     } else {
       fc.append(n ? `${day(n.date)} 예측: ${n.status || "기록 없음"}` : "시세 없음");
@@ -48,7 +49,11 @@
   const NEXT = T.next;
   // 다음 거래일 칸의 예측: {src, f(주 예측기), a(비교 예측기), status, reason} 또는 null
   const NP = NEXT && NEXT.pred ? {src: NEXT.src, f: NEXT.pred[MAIN], a: NEXT.pred[OTHER], status: NEXT.pred.status, reason: NEXT.pred.reason} : null;
-  const SLOTS = C.length + (NEXT ? 1 : 0);
+  // 차트 칸: 일봉, 시세 미공개 날(마지막 일봉과 다음 거래일 사이), 다음 거래일
+  const S = [...C.map((c) => ({d: c[0], c})), ...(T.pending || []).map((d) => ({d, c: null, pending: true})),
+             ...(NEXT ? [{d: NEXT.date, c: null, next: true}] : [])];
+  const SLOTS = S.length;
+  const predAt = (i) => S[i].next ? NP : predOf(S[i].d);
   const predOf = (d) => {
     const r = T.real[d];
     if (r) return r[MAIN] ? {src: "real", f: r[MAIN], a: r[OTHER], status: r.status} : {src: "real", status: r.status, reason: r.reason};
@@ -92,6 +97,7 @@
   item("var(--down)", "하락");
   item("var(--real)", `실제 기록 예측(${MAIN}) · 80% 구간`);
   item("var(--bt)", `과거 재현(백테스트, ${MAIN})`, true);
+  item("var(--preview)", "미리보기(기록 아님)", true);
   item("transparent", "오른쪽 끝 테두리 칸 = 다음 거래일 예상");
   bar.append(legend);
   panel.append(bar);
@@ -106,7 +112,7 @@
   const setPeriod = (n) => { e = SLOTS; s = n ? Math.max(0, SLOTS - n) : 0; draw(); };
   const css = getComputedStyle(document.documentElement);
   const color = (name) => css.getPropertyValue(name).trim();
-  const COL = {up: color("--up"), down: color("--down"), flat: color("--flat"), real: color("--real"), bt: color("--bt"),
+  const COL = {up: color("--up"), down: color("--down"), flat: color("--flat"), real: color("--real"), bt: color("--bt"), preview: color("--preview"),
                line: color("--line"), muted: color("--muted"), text: color("--text")};
   const alpha = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
   const AXIS = 78, BOTTOM = 22;
@@ -122,9 +128,9 @@
     const cw = plotW / Math.max(e - s, 1);
     let lo = Infinity, hi = -Infinity, vmax = 0;
     for (let i = s; i < e; i++) {
-      const c = C[i];
+      const c = S[i].c;
       if (c) { lo = Math.min(lo, c[3]); hi = Math.max(hi, c[2]); vmax = Math.max(vmax, c[5] || 0); }
-      const p = i < C.length ? predOf(C[i][0]) : NP;
+      const p = predAt(i);
       if (p && p.f && p.f.low != null) { lo = Math.min(lo, p.f.low); hi = Math.max(hi, p.f.high); }
     }
     if (!isFinite(lo)) { g.fillStyle = COL.muted; g.fillText("시세가 없습니다.", 20, 30); geo = null; return; }
@@ -133,6 +139,12 @@
     const y = (v) => 6 + (hi - v) / (hi - lo) * (priceH - 12);
     const x = (i) => (i - s) * cw;
     geo = {cw, y, x, lo, hi, priceH, plotW, H};
+    const vtext = (text, cx, col) => {  // 좁은 칸에도 들어가게 세로 글씨
+      if (cw < 9) return;
+      g.save(); g.translate(cx, 8); g.rotate(Math.PI / 2);
+      g.fillStyle = col; g.textBaseline = "middle"; g.textAlign = "left"; g.fillText(text, 0, 0);
+      g.restore();
+    };
     g.font = "11px Malgun Gothic, sans-serif";
     g.textBaseline = "middle";
     // 가격 눈금
@@ -147,27 +159,39 @@
     const every = Math.max(1, Math.ceil((e - s) / 7));
     g.textBaseline = "top";
     for (let i = s; i < e; i += every) {
-      const d = i < C.length ? C[i][0] : NEXT.date;
+      const d = S[i].d;
       g.fillText(e - s > 300 ? d.slice(0, 7) : d.slice(2), x(i) + 2, H - BOTTOM + 5);
     }
     const body = Math.max(1, cw * 0.7), off = (cw - body) / 2;
     for (let i = s; i < e; i++) {
       // 예측: 80% 구간 띠와 예상 시가 선
-      const isNext = i >= C.length;
-      const p = isNext ? NP : predOf(C[i][0]);
+      const isNext = !!S[i].next;
+      const p = predAt(i);
+      if (S[i].pending) {  // 시세 미공개 칸
+        g.fillStyle = "rgba(255,255,255,0.04)"; g.fillRect(x(i) + 1, 0, cw - 2, H - BOTTOM);
+        vtext("시세 미공개", x(i) + cw / 2, COL.muted);
+      }
+      if (isNext) {  // 다음 거래일 칸: 열 전체 강조. 전일 종가 미공개면 원 단위 띠 대신 예상 갭을 글로 쓴다
+        const col = p ? COL[p.src] : COL.muted;
+        g.fillStyle = alpha(col, 0.08); g.fillRect(x(i), 0, cw, H - BOTTOM);
+        g.strokeStyle = col; g.lineWidth = 1.5; g.strokeRect(x(i) + 0.75, 0.75, cw - 1.5, H - BOTTOM - 1.5);
+        const f = p && p.f;
+        vtext(`다음 거래일 ${NEXT.date.slice(5)}` + (f && f.gap != null && f.low == null ? ` · 예상 갭 ${pct(f.gap * 100)}` : ""),
+              x(i) + cw / 2, col);
+      }
       if (p && p.f && p.f.low != null) {
         const col = COL[p.src];
         g.fillStyle = alpha(col, isNext ? 0.35 : p.src === "real" ? 0.22 : 0.14);
         g.fillRect(x(i), y(p.f.high), cw, Math.max(1, y(p.f.low) - y(p.f.high)));
         g.strokeStyle = col; g.lineWidth = isNext ? 2.5 : 1.5;
-        g.setLineDash(p.src === "bt" ? [3, 2] : []);
+        g.setLineDash(p.src === "real" ? [] : [3, 2]);
         const yy = y(p.f.open);
         g.beginPath(); g.moveTo(x(i), yy); g.lineTo(x(i) + cw, yy); g.stroke();
         g.setLineDash([]);
         if (isNext) g.strokeRect(x(i) + 0.5, y(p.f.high), cw - 1, y(p.f.low) - y(p.f.high));  // 다음 거래일 칸 강조
       }
-      if (isNext) continue;
-      const [, o, h, l, c, v] = C[i];
+      if (!S[i].c) continue;
+      const [, o, h, l, c, v] = S[i].c;
       const col = c > o ? COL.up : c < o ? COL.down : COL.flat;
       const cx = Math.round(x(i) + cw / 2) + 0.5;
       g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1;
@@ -199,29 +223,29 @@
   const row = (k, v, cls) => { const r = el("div", "row"); r.append(el("span", "muted", k), el("span", "num " + (cls || ""), v)); return r; };
   function showTip(px, py) {
     tip.replaceChildren();
-    const isNext = hover >= C.length;
-    const d = isNext ? NEXT.date : C[hover][0];
+    const slot = S[hover], isNext = !!slot.next, d = slot.d;
     tip.append(el("div", "t", (isNext ? "다음 거래일 " : "") + d + `(${WD[new Date(d + "T00:00:00").getDay()]})`));
-    if (!isNext) {
-      const [, o, h, l, c, v] = C[hover];
-      const pc = hover > 0 ? C[hover - 1][4] : null;
+    if (slot.pending) tip.append(el("div", "muted", "시세 미공개 (다음 거래일 13:00 공개)"));
+    if (slot.c) {
+      const [, o, h, l, c, v] = slot.c;
+      const pc = hover > 0 && S[hover - 1].c ? S[hover - 1].c[4] : null;
       tip.append(row("시가", price(o, IDX)), row("고가", price(h, IDX)), row("저가", price(l, IDX)),
                  row("종가", price(c, IDX) + (pc ? ` (${pct((c / pc - 1) * 100)})` : ""), pc ? tone(c - pc) : ""),
                  row("거래량", price(v, false)));
     }
-    const p = isNext ? NP : predOf(d);
+    const p = predAt(hover);
     if (!p) {
       tip.append(el("div", "s muted", isNext ? "예측 기록 없음" : "예측 없음"));
     } else {
       const head = el("div", "s");
-      head.append(el("span", "src " + p.src, p.src === "real" ? "실제 기록" : "과거 재현"), ` ${MAIN}`);
+      head.append(el("span", "src " + p.src, SRC[p.src]), ` ${MAIN}`);
       tip.append(head);
       if (!p.f) tip.append(row("상태", `${p.status || "-"}`));
       else {
         if (p.f.gap != null) tip.append(row("예상 시가", fOpen(p.f, IDX)), row("80% 구간", fBand(p.f, IDX)));
         tip.append(row("오를 확률", prob(p.f.prob)));
         if (p.a) tip.append(row(`${OTHER} 확률`, prob(p.a.prob)));
-        if (!isNext && p.f.err != null) tip.append(row("실제 시가와 오차", pct(p.f.err), tone(p.f.err)), row("구간", p.f.inside ? "안" : "밖"));
+        if (!isNext && p.f.err != null) tip.append(row("오차(실제−예상)", pct(p.f.err)), row("구간", p.f.inside ? "안" : "밖"));
         if (!isNext && p.f.hit != null) tip.append(row("방향", p.f.hit ? "적중" : "빗나감"));
       }
     }
@@ -261,7 +285,7 @@
   const card = el("div", "panel card");
   const np = NEXT && NEXT.pred, nf = NP && NP.f;
   card.append(el("h2", null, NEXT ? `다음 거래일 ${day(NEXT.date)} 예측` : "다음 거래일 예측"));
-  if (NP) card.append(el("span", "src " + NP.src, NP.src === "real" ? "실제 기록" : "과거 재현 (실제 기록 아님)"));
+  if (NP) card.append(el("span", "src " + NP.src, NP.src === "real" ? "실제 기록" : SRC[NP.src]));
   if (nf && nf.prob != null) {
     const big = el("div", "fbig num " + tone(nf.prob - 0.5), `오를 확률 ${prob(nf.prob)}`);
     const gauge = el("div", "gauge"), fill = el("div");
@@ -274,7 +298,7 @@
     cmp.append(tr(["예측기", "오를 확률", "예상 시가", "80% 구간"], true));
     for (const n of [MAIN, OTHER]) {
       const f = np[n];
-      cmp.append(tr([n, f ? prob(f.prob) : "-", f && f.gap != null ? (f.open != null ? price(f.open, IDX) : pct(f.gap * 100)) : "-", f && f.gap != null ? fBand(f, IDX) : "-"]));
+      cmp.append(tr([n, f ? prob(f.prob) : "-", f && f.gap != null ? (f.open != null ? price(f.open, IDX) : `갭 ${pct(f.gap * 100)}`) : "-", f && f.gap != null ? fBand(f, IDX) : "-"]));
     }
     card.append(cmp);
   } else {
@@ -299,26 +323,26 @@
       st.append(tr);
     }
   }
-  sc.append(st, el("div", "muted", `적중률 옆 괄호는 채점한 날 수(보합 뺌). 실제 기록은 ${T.min_days} 거래일 전까지 판단 보류. MAE 는 예상 시가와 실제 시가의 차이(%).`));
+  sc.append(st, el("div", "muted", `적중률 옆 괄호는 채점한 날 수(보합 뺌). 실제 기록은 ${T.min_days} 거래일 전까지 판단 보류. 기준 A 는 늘 '오름'으로 판단. MAE 는 예상 시가와 실제 시가의 차이(%).`));
   side.append(sc);
 
   // 아래 표: 최근 예측과 실제(최신이 위)
   const tp = el("div", "panel full");
   tp.append(el("h2", null, `최근 예측과 실제 (${MAIN})`));
   const tb = el("table"), hr = el("tr");
-  ["날짜", "출처", "오를 확률", "예상 시가", "실제 시가", "오차", "방향", "80% 구간"].forEach((t) => hr.append(el("th", null, t)));
+  ["날짜", "출처", "오를 확률", "예상 시가", "실제 시가", "오차(실제−예상, 실제 시가 기준 %)", "방향", "80% 구간"].forEach((t) => hr.append(el("th", null, t)));
   tb.append(hr);
   const openOf = Object.fromEntries(C.map((c) => [c[0], c[1]]));
   const days = [...new Set([...Object.keys(T.real), ...Object.keys(T.bt)])].sort().reverse().slice(0, 40);
   for (const d of days) {
     const p = predOf(d), tr = el("tr"), src = el("td");
-    src.append(el("span", "src " + p.src, p.src === "real" ? "실제 기록" : "과거 재현"));
+    src.append(el("span", "src " + p.src, SRC[p.src]));
     const f = p.f;
     tr.append(el("td", "num", day(d)), src);
     if (!f) { tr.append(el("td", "muted", p.status || "-")); for (let k = 0; k < 5; k++) tr.append(el("td", null, "-")); }
     else {
-      tr.append(el("td", "num", prob(f.prob)), el("td", "num", f.gap == null ? "-" : f.open != null ? price(f.open, IDX) : pct(f.gap * 100)),
-                el("td", "num", price(openOf[d], IDX)), el("td", "num " + tone(f.err), f.err == null ? "-" : pct(f.err)),
+      tr.append(el("td", "num", prob(f.prob)), el("td", "num", f.gap == null ? "-" : f.open != null ? price(f.open, IDX) : `전일 종가 미공개 · 예상 갭 ${pct(f.gap * 100)}`),
+                el("td", "num", price(openOf[d], IDX)), el("td", "num", f.err == null ? "-" : pct(f.err)),
                 el("td", f.hit == null ? "muted" : f.hit ? "up" : "down", f.hit == null ? "-" : f.hit ? "적중" : "빗나감"),
                 el("td", null, f.inside == null ? "-" : f.inside ? "안" : "밖"));
     }
