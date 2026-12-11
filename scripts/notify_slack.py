@@ -39,7 +39,8 @@ TIMEOUT = 10
 NAMES = {"코스피": "코스피", "코스닥": "코스닥", "005930": "삼성전자", "000660": "SK하이닉스", "042700": "한미반도체"}
 MAIN, OTHER = "기준 A2", "기준 A"
 SHORT = {MAIN: "A2", OTHER: "A"}
-RULE = "판단: A2 는 50% 이상이면 '오름' 예측, A 는 늘 '오름' 예측."
+RULE = {MAIN: "A2 는 50% 이상이면 '오름' 예측",
+        OTHER: "A 는 확률과 상관없이 늘 '오름'(A 의 확률은 지금까지 오른 날 비율)"}
 # 비교표 짝 비교(A = 기준 A2, B = 기준 A)의 판정을 슬랙에서 바로 읽히게 바꾼다
 PAIR_VERDICT = {"A 가 나음": "A2 가 나음", "B 가 나음": "A 가 나음", "차이 없음": "차이 없음"}
 
@@ -62,7 +63,9 @@ def morning_text(x, prediction):
         reason = "예측 기록 없음" if prediction is None else prediction.get("reason") or "이유 없음"
         return "\n".join([head, f"오늘 예측 {status}: {reason}", DISCLAIMER])
     names = [n for n in (MAIN, OTHER) if n in prediction.get("predictors", [])]
-    lines = [head, f"{PROB_LABEL} ({' · '.join(SHORT[n] for n in names)})", RULE]
+    lines = [head, f"{PROB_LABEL} ({' · '.join(SHORT[n] for n in names)})"]
+    if names:  # 기록의 predictors 에 있는 예측기 규칙만
+        lines.append("판단: " + ", ".join(RULE[n] for n in names) + ".")
     for code, entry in prediction.get("targets", {}).items():
         probs = entry.get("prob_up", {})
         if all(probs.get(n) is None for n in names):
