@@ -6,7 +6,8 @@ GitHub 에 요청(workflow_dispatch)하게 만든다. Mac 은 요청만 보낸�
 ## 왜 Mac 인가
 
 GitHub 의 예약 실행(`on: schedule`)은 정시를 지키지 않는다. 부하에 따라 몇 시간씩 늦거나 아예 빠진다.
-kstock-records 에서는 저장소를 만든 뒤 예약 실행이 한 번도 돌지 않았고, 15분 간격 heartbeat 로 시험해도 0회였다.
+kstock-records 에서는 예약 실행이 약 12~18시간 늦게 돌거나 빠졌고(2026-12-10: 07:40 KST 예측이 19:49 KST 에,
+14:10 KST 수집이 다음 날 05:48~08:08 KST 에 돎), 15분 간격 heartbeat 예약은 0회였다.
 예측은 장 시작(09:00) 전에 끝나야 하므로, 시각은 Mac 이 지키고 GitHub 에는 "지금 돌려 달라"는 요청만 보낸다.
 
 ## 시각표 (Mac 현지 시각, KST 로 맞춰 둘 것)
@@ -45,6 +46,8 @@ zsh setup-mac.sh --uninstall  # 반복 실행·crontab·LaunchAgent·~/.config/k
 ```
 
 - **재부팅하면 `--loop` 는 꺼진다.** Mac 을 다시 켠 뒤 `zsh setup-mac.sh --loop` 를 다시 실행하고 `--status` 로 "동작 중"을 확인한다.
+- `--status` 와 실제 상태가 다르다고 의심되면(예: pid 파일이 남았거나 지워짐) 반복 실행 프로세스를 직접 본다:
+  `pgrep -f kstock/loop.sh` (번호가 나오면 도는 중, 아무것도 안 나오면 꺼짐. 두 개 이상이면 `pkill -f kstock/loop.sh` 뒤 `--loop` 를 다시 실행. `--loop` 는 pid 파일의 프로세스만 멈춘다)
 - 스크립트를 새 버전으로 바꾼 뒤에도 `--loop` 를 다시 실행해야 새 시각표가 적용된다(이전 반복 실행을 멈추고 새로 띄운다).
 - 옵션 없이 실행하면 crontab, `--agent` 는 사용자 LaunchAgent 로 등록한다. 둘 다 재부팅 뒤에도 돌지만,
   macOS 가 SSH 세션에서는 막을 수 있어 Mac 화면의 터미널 앱에서 실행해야 한다.
