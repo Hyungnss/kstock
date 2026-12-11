@@ -10,11 +10,11 @@
 - 표준 라이브러리 urllib 로 JSON {"text": ...} 을 POST 한다. 시간 제한 10초.
 - 중복 방지는 부르는 쪽(workflow)이 한다: 새 커밋이 생겼을 때만, 새로 생긴 채점 파일만 넘긴다.
 - 메시지(Slack mrkdwn, 표 대신 줄 단위). 끝에 '참고 정보이며 투자 판단은 본인이 합니다.'
-  1. morning: 예측일, 대상별(한글 이름) 기준 A2·A 의 '시가가 전날 종가보다 높을 확률', 예상 갭 %, A2 80% 구간.
+  1. morning: 예측일, 판단 규칙 한 줄, 대상별(한글 이름) 기준 A2·A 의 '시가가 전날 종가보다 높을 확률', 예상 갭 %, A2 80% 구간.
      미실행이면 '오늘 예측 미실행: 이유' 한 줄.
   2. scores: 넘겨받은 새 채점 파일마다 대상별 실제 방향, 예측기별 적중, 예상 시가 오차 %, 구간 안/밖.
      그 뒤에 누적 적중률(채점 일수). 넘겨받은 파일이 없으면 보내지 않는다.
-  3. weekly: 비교표(eval_report.py 결과)에서 대상별 오른 날 비율, A2·A 적중률, 짝 비교 판정, 80% 구간 적중.
+  3. weekly: 비교표(eval_report.py 결과)에서 대상별 오른 날 비율, A2·A 적중률, 짝 비교 판정(A2/A 이름으로), 80% 구간 적중.
 """
 
 import argparse
@@ -39,6 +39,9 @@ TIMEOUT = 10
 NAMES = {"코스피": "코스피", "코스닥": "코스닥", "005930": "삼성전자", "000660": "SK하이닉스", "042700": "한미반도체"}
 MAIN, OTHER = "기준 A2", "기준 A"
 SHORT = {MAIN: "A2", OTHER: "A"}
+RULE = "판단: A2 는 50% 이상이면 '오름' 예측, A 는 늘 '오름' 예측."
+# 비교표 짝 비교(A = 기준 A2, B = 기준 A)의 판정을 슬랙에서 바로 읽히게 바꾼다
+PAIR_VERDICT = {"A 가 나음": "A2 가 나음", "B 가 나음": "A 가 나음", "차이 없음": "차이 없음"}
 
 
 def _name(code):
@@ -59,7 +62,7 @@ def morning_text(x, prediction):
         reason = "예측 기록 없음" if prediction is None else prediction.get("reason") or "이유 없음"
         return "\n".join([head, f"오늘 예측 {status}: {reason}", DISCLAIMER])
     names = [n for n in (MAIN, OTHER) if n in prediction.get("predictors", [])]
-    lines = [head, f"{PROB_LABEL} ({' · '.join(SHORT[n] for n in names)})"]
+    lines = [head, f"{PROB_LABEL} ({' · '.join(SHORT[n] for n in names)})", RULE]
     for code, entry in prediction.get("targets", {}).items():
         probs = entry.get("prob_up", {})
         if all(probs.get(n) is None for n in names):
@@ -83,9 +86,14 @@ def _price_text(code, s):
     return f"{head}실제 시가 대비 오차 {s['abs_err_pct']:.2f}% (80% 구간 {'안' if s['in_interval'] else '밖'})"
 
 
+def _why(target):
+    reason = target.get("reason")
+    return f" ({reason})" if reason else ""
+
+
 def _score_target(code, target):
     if target.get("label_status") != "완료":
-        return f"• *{_name(code)}*: {target.get('label_status') or '채점 못 함'} ({target.get('reason', '')})"
+        return f"• *{_name(code)}*: {target.get('label_status') or '채점 못 함'}{_why(target)}"
     parts = []
     for name in (MAIN, OTHER):
         p = target.get("predictions", {}).get(name)
@@ -100,7 +108,7 @@ def _score_target(code, target):
     price = (target.get("price") or {}).get(MAIN)
     if price:
         parts.append(f"A2 {_price_text(code, price)}")
-    return f"• *{_name(code)}*: 실제 {target['direction']} → " + (", ".join(parts) or "예측 없음")
+    return f"• *{_name(code)}*: 실제 {target['direction']} → " + (", ".join(parts) or "예측 없음" + _why(target))
 
 
 def scores_text(scores, cumulative):
@@ -163,7 +171,7 @@ def weekly_text(report_name, report):
         if hit:
             parts.append("적중률 " + " · ".join(f"{SHORT[n]} {hit[n] * 100:.0f}%" for n in (MAIN, OTHER) if n in hit))
         if "pair" in s:
-            parts.append(f"A2 vs A {s['pair']}")
+            parts.append(f"A2 vs A(Brier): {PAIR_VERDICT.get(s['pair'], s['pair'])}")
         cov = s.get("cov", {})
         if cov:
             parts.append("80% 구간 " + " · ".join(f"{SHORT[n]} {cov[n][0] * 100:.0f}%({cov[n][1]})"

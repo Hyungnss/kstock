@@ -80,7 +80,8 @@ def test_morning_body(tmp_path, capsys, slack):
     [sent] = slack["bodies"]
     assert sent["path"] == SECRET_PATH and sent["type"].startswith("application/json")
     text = sent["json"]["text"]
-    assert text.startswith("*kstock 아침 예측* 2026-12-10(목)\n시가가 전날 종가보다 높을 확률 (A2 · A)")
+    assert text.startswith("*kstock 아침 예측* 2026-12-10(목)\n시가가 전날 종가보다 높을 확률 (A2 · A)\n"
+                           "판단: A2 는 50% 이상이면 '오름' 예측, A 는 늘 '오름' 예측.\n")
     assert ("• *삼성전자*: A2 45.2% · A 61% | 예상 갭 A2 +0.00% · A +0.28% | A2 80% 구간 -1.41% ~ +1.27%"
             in text)
     assert "• *코스피*: A2 - · A 60% | 예상 갭 A +0.10%" in text  # A2 학습 부족이면 '-'
@@ -131,7 +132,7 @@ def test_weekly_from_real_report(tmp_path, capsys, slack):
     assert lines[0] == "*kstock 주간 비교표* (eval-20261208.md, 과거 재현)"
     assert "• *코스피*: 자료 없음" in lines
     [samsung] = [ln for ln in lines if ln.startswith("• *삼성전자*")]
-    for part in ("오른 날 ", "적중률 A2 ", " · A ", "A2 vs A ", "80% 구간 A2 "):
+    for part in ("오른 날 ", "적중률 A2 ", " · A ", "A2 vs A(Brier): ", "80% 구간 A2 "):
         assert part in samsung, part
     assert lines[-1] == DISCLAIMER
 
@@ -148,8 +149,29 @@ def test_weekly_parses_known_lines():
         "| 기준 A vs 갭 0 | 9 | 0.7000 | 0.7100 | -0.0100 | [-0.02, 0.00] | 차이 없음 |",
         "| 기준 A | 9 | 0.7778 | [0.5000, 1.0000] | 맞음 |", "| 기준 A2 | 9 | 0.6667 | [0.3000, 0.9000] | 구간이 좁음 |"])
     text = notify_slack.weekly_text("eval-x.md", report)
-    assert ("• *SK하이닉스*: 오른 날 55% | 적중률 A2 44% · A 56% | A2 vs A 차이 없음 | "
+    assert ("• *SK하이닉스*: 오른 날 55% | 적중률 A2 44% · A 56% | A2 vs A(Brier): 차이 없음 | "
             "80% 구간 A2 67%(구간이 좁음) · A 78%(맞음)") in text.splitlines()
+
+
+
+@pytest.mark.parametrize("verdict, shown", [("A 가 나음", "A2 가 나음"), ("B 가 나음", "A 가 나음"),
+                                            ("차이 없음", "차이 없음")])
+def test_weekly_pair_verdict_named(verdict, shown):
+    """비교표의 A/B(= A2/A)를 슬랙에서는 예측기 이름으로 쓴다."""
+    report = "\n".join([
+        "## 000660", "짝 비교 (Brier, A = 기준 A2, B = 기준 A, 차이 = A - B)", "",
+        f"| 9 | 0.0300 | [0.0100, 0.0500] | {verdict} | 1 | 0 | 0 |"])
+    [line] = [ln for ln in notify_slack.weekly_text("eval-x.md", report).splitlines() if "SK하이닉스" in ln]
+    assert line == f"• *SK하이닉스*: A2 vs A(Brier): {shown}"
+    assert " B " not in line
+
+
+def test_score_target_reasons():
+    no_pred = {"label_status": "완료", "direction": "내림", "predictions": {}, "reason": "T 에 알던 값이 없음"}
+    assert notify_slack._score_target("코스피", no_pred) == "• *코스피*: 실제 내림 → 예측 없음 (T 에 알던 값이 없음)"
+    del no_pred["reason"]
+    assert notify_slack._score_target("코스피", no_pred) == "• *코스피*: 실제 내림 → 예측 없음"
+    assert notify_slack._score_target("코스닥", {"label_status": "대기"}) == "• *코스닥*: 대기"
 
 
 # --- 건너뜀·실패 --------------------------------------------------------
