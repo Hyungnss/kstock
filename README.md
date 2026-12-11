@@ -31,6 +31,14 @@ set DATA_GO_KR_KEY=<공공데이터포털 인증키>
 - 대상: 코스피, 코스닥 지수와 005930, 000660, 042700 (`--targets` 로 고름). DB 는 기본 `data/kstock.sqlite`(`--db` 로 바꿈, 저장소에 올리지 않음).
 - 저장 규칙(`kstock/store.py`): `raw_prices` 의 (source, code, date) 는 처음 받은 값을 지키고, 다시 받은 값이 다르면 `revisions` 에 남긴다.
 
+## 슬랙 알림
+
+`scripts/notify_slack.py` 는 kstock-records workflow 가 부른다. 주소는 환경변수 `SLACK_WEBHOOK_URL`(kstock-records Secrets)에서만 읽고, 없으면 건너뛴다(종료 코드 0). 주소와 메시지 내용은 출력하지 않고, 전송이 실패해도 경고 한 줄만 낸다(10초 제한).
+
+- `morning --records R --date X`: 아침 예측(A2·A 확률, 예상 갭, A2 80% 구간). 미실행이면 그 이유 한 줄
+- `scores --records R <새 채점 파일...>`: 새로 채점된 날의 적중·예상 시가 오차·구간 안/밖과 누적 적중률. 파일이 없으면 보내지 않음
+- `weekly --report <eval-*.md>`: 주간 비교표 요약
+
 ## 로컬 대시보드 (내 PC 에서만)
 
 ```

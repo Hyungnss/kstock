@@ -1,0 +1,193 @@
+"""notify_slack 시험. 로컬 가짜 HTTP 서버로 본문을 받는다. 숫자는 모두 가짜다."""
+
+import http.server
+import json
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import eval_report  # noqa: E402
+import notify_slack  # noqa: E402
+from kstock.briefing import DISCLAIMER  # noqa: E402
+from test_dashboard import prediction, score, write  # noqa: E402
+from test_eval_report import NOW as EVAL_NOW, make_db  # noqa: E402
+
+REAL_URLOPEN = urllib.request.urlopen  # conftest 가 막기 전의 것. 로컬 가짜 서버에만 쓴다
+SECRET_PATH = "/services/T000/B000/fake-secret-path"
+
+
+@pytest.fixture
+def slack(monkeypatch):
+    """가짜 webhook. 받은 본문을 bodies 에 모은다. status·delay 를 바꿀 수 있다."""
+    state = {"bodies": [], "status": 200, "delay": 0.0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            time.sleep(state["delay"])
+            state["bodies"].append({"path": self.path, "type": self.headers["Content-Type"],
+                                    "json": json.loads(body.decode("utf-8"))})
+            self.send_response(state["status"])
+            self.end_headers()
+            self.wfile.write(b"ok" if state["status"] == 200 else b"no_service " + SECRET_PATH.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(urllib.request, "urlopen", REAL_URLOPEN)
+    url = f"http://127.0.0.1:{server.server_address[1]}{SECRET_PATH}"
+    monkeypatch.setenv(notify_slack.ENV, url)
+    state["url"] = url
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def records(root, status="예측"):
+    write(root, "predictions/2026/2026-12-10.json", prediction(status))
+    scored = score("2026-12-08")
+    scored["targets"]["005930"]["price"]["기준 A2"]["open"] = 71_500  # 채점 파일의 예상 시가(가짜)
+    write(root, "scores/2026/2026-12-08.json", scored)
+    write(root, "scores/2026/2026-12-09.json", score("2026-12-09", "미실행"))
+    return root
+
+
+def run(capsys, *argv):
+    code = notify_slack.main(list(argv))
+    return code, capsys.readouterr()
+
+
+def assert_no_url(out, slack):
+    text = out.out + out.err
+    assert "127.0.0.1" not in text and "fake-secret-path" not in text and slack["url"] not in text
+
+
+# --- 전송 ---------------------------------------------------------------
+
+def test_morning_body(tmp_path, capsys, slack):
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and "HTTP 200" in out.out
+    assert_no_url(out, slack)
+    [sent] = slack["bodies"]
+    assert sent["path"] == SECRET_PATH and sent["type"].startswith("application/json")
+    text = sent["json"]["text"]
+    assert text.startswith("*kstock 아침 예측* 2026-12-10(목)\n시가가 전날 종가보다 높을 확률 (A2 · A)")
+    assert ("• *삼성전자*: A2 45.2% · A 61% | 예상 갭 A2 +0.00% · A +0.28% | A2 80% 구간 -1.41% ~ +1.27%"
+            in text)
+    assert "• *코스피*: A2 - · A 60% | 예상 갭 A +0.10%" in text  # A2 학습 부족이면 '-'
+    assert text.endswith(DISCLAIMER)
+    assert "61%" not in out.out  # 화면에는 내용이 나오지 않음
+
+
+def test_morning_not_run(tmp_path, capsys, slack):
+    run(capsys, "morning", "--records", str(records(tmp_path, "미실행")), "--date", "2026-12-10")
+    assert slack["bodies"][0]["json"]["text"].splitlines() == [
+        "*kstock 아침 예측* 2026-12-10(목)", "오늘 예측 미실행: 08:50 KST 까지 시작하지 못함", DISCLAIMER]
+    run(capsys, "morning", "--records", str(tmp_path), "--date", "2026-12-11")  # 기록 파일 자체가 없음
+    assert "오늘 예측 미실행: 예측 기록 없음" in slack["bodies"][1]["json"]["text"]
+
+
+def test_scores_body(tmp_path, capsys, slack):
+    rec = records(tmp_path)
+    code, out = run(capsys, "scores", "--records", str(rec), "scores/2026/2026-12-08.json", "scores/2026/2026-12-09.json")
+    assert code == 0
+    assert_no_url(out, slack)
+    lines = slack["bodies"][0]["json"]["text"].splitlines()
+    assert lines[:5] == [
+        "*kstock 채점*",
+        "2026-12-08(화)",
+        "• *삼성전자*: 실제 오름 → A2 빗나감, A 적중, "
+        "A2 예상 시가 71,500원, 실제 시가 대비 오차 1.50% (80% 구간 밖)",
+        "• *SK하이닉스*: 확인 필요 (기준가가 조정된 날)",
+        "2026-12-09(수) 미실행: 예측 기록 없음(실행되지 않음)",
+    ]
+    # 누적은 채점 파일 전체(score_predictions.cumulative)에서. 가짜 기록은 A 적중 1/1, A2 0/1
+    assert lines[5:] == ["누적 (A2): 적중률 0% (채점 1일, 판단 보류)", "누적 (A): 적중률 100% (채점 1일, 판단 보류)",
+                         DISCLAIMER]
+
+
+def test_scores_nothing_new_sends_nothing(tmp_path, capsys, slack):
+    code, out = run(capsys, "scores", "--records", str(records(tmp_path)))
+    assert code == 0 and "보낼 내용이 없어" in out.out and slack["bodies"] == []
+
+
+def test_weekly_from_real_report(tmp_path, capsys, slack):
+    db, report = tmp_path / "k.sqlite", tmp_path / "eval-20261208.md"
+    make_db(db)
+    assert eval_report.main(["--db", str(db), "--out", str(report), "--now", EVAL_NOW, "--n-boot", "200"]) == 0
+    capsys.readouterr()
+    code, out = run(capsys, "weekly", "--report", str(report))
+    assert code == 0
+    lines = slack["bodies"][0]["json"]["text"].splitlines()
+    assert lines[0] == "*kstock 주간 비교표* (eval-20261208.md, 과거 재현)"
+    assert "• *코스피*: 자료 없음" in lines
+    [samsung] = [ln for ln in lines if ln.startswith("• *삼성전자*")]
+    for part in ("오른 날 ", "적중률 A2 ", " · A ", "A2 vs A ", "80% 구간 A2 "):
+        assert part in samsung, part
+    assert lines[-1] == DISCLAIMER
+
+
+def test_weekly_parses_known_lines():
+    report = "\n".join([
+        "# 1단계 비교표", "## 000660", "", "시가 갭 오른 날 비율(보합 제외): 0.5500 (11/20일). 설명",
+        "| 기준 A2 | 10 | 9 | 0.2500 | 0.4444 | 1 |", "| 기준 A | 10 | 9 | 0.2400 | 0.5556 | 0 |",
+        "| 동전 던지기 | 10 | 9 | 0.2500 | 0.5556 | 0 |",
+        "짝 비교 (Brier, A = 기준 A2, B = 기준 A, 차이 = A - B)", "", "| n | 평균 차이 |",
+        "|---|---|", "| 9 | 0.0100 | [-0.0100, 0.0300] | 차이 없음 | 1 | 0 | 0 |",
+        "짝 비교 (Brier, A = 기준 A2, B = 동전 던지기, 차이 = A - B)", "",
+        "| 9 | -0.0100 | [-0.0200, -0.0010] | A 가 나음 | 1 | 0 | 0 |",
+        "| 기준 A vs 갭 0 | 9 | 0.7000 | 0.7100 | -0.0100 | [-0.02, 0.00] | 차이 없음 |",
+        "| 기준 A | 9 | 0.7778 | [0.5000, 1.0000] | 맞음 |", "| 기준 A2 | 9 | 0.6667 | [0.3000, 0.9000] | 구간이 좁음 |"])
+    text = notify_slack.weekly_text("eval-x.md", report)
+    assert ("• *SK하이닉스*: 오른 날 55% | 적중률 A2 44% · A 56% | A2 vs A 차이 없음 | "
+            "80% 구간 A2 67%(구간이 좁음) · A 78%(맞음)") in text.splitlines()
+
+
+# --- 건너뜀·실패 --------------------------------------------------------
+
+def test_no_url_skips(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv(notify_slack.ENV, raising=False)
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and "건너뜁니다" in out.out
+    monkeypatch.setenv(notify_slack.ENV, "   ")
+    assert run(capsys, "weekly", "--report", str(tmp_path / "없음.md"))[0] == 0  # 빈 값도 건너뜀(파일도 안 읽음)
+
+
+def test_http_error_is_warning_only(tmp_path, capsys, slack):
+    slack["status"] = 404
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and out.out.strip() == "경고: 슬랙 전송 실패 (HTTP 404)."
+    assert_no_url(out, slack)
+
+
+def test_timeout_is_warning_only(tmp_path, capsys, slack, monkeypatch):
+    monkeypatch.setattr(notify_slack, "TIMEOUT", 0.3)
+    slack["delay"] = 1.5
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and out.out.startswith("경고: 슬랙 전송 실패")
+    assert_no_url(out, slack)
+
+
+def test_connection_refused_is_warning_only(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", REAL_URLOPEN)
+    monkeypatch.setenv(notify_slack.ENV, "http://127.0.0.1:9/services/secret-xyz")  # 닫힌 포트
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and out.out.startswith("경고: 슬랙 전송 실패") and "secret-xyz" not in out.out + out.err
+
+
+def test_bad_url_and_broken_input(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv(notify_slack.ENV, "ftp://example.invalid/secret-abc")
+    code, out = run(capsys, "morning", "--records", str(records(tmp_path)), "--date", "2026-12-10")
+    assert code == 0 and "형식이 맞지 않아" in out.out and "secret-abc" not in out.out + out.err
+    write(tmp_path, "scores/2026/2026-12-10.json", "{깨진 json")
+    code, out = run(capsys, "scores", "--records", str(tmp_path), "scores/2026/2026-12-10.json")
+    assert code == 0 and out.out.startswith("경고: 슬랙 메시지를 만들지 못했습니다")
