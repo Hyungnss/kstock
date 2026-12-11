@@ -81,12 +81,23 @@ def test_morning_body(tmp_path, capsys, slack):
     assert sent["path"] == SECRET_PATH and sent["type"].startswith("application/json")
     text = sent["json"]["text"]
     assert text.startswith("*kstock 아침 예측* 2026-12-10(목)\n시가가 전날 종가보다 높을 확률 (A2 · A)\n"
-                           "판단: A2 는 50% 이상이면 '오름' 예측, A 는 늘 '오름' 예측.\n")
+                           "판단: A2 는 50% 이상이면 '오름' 예측, "
+                           "A 는 확률과 상관없이 늘 '오름'(A 의 확률은 지금까지 오른 날 비율).\n")
     assert ("• *삼성전자*: A2 45.2% · A 61% | 예상 갭 A2 +0.00% · A +0.28% | A2 80% 구간 -1.41% ~ +1.27%"
             in text)
     assert "• *코스피*: A2 - · A 60% | 예상 갭 A +0.10%" in text  # A2 학습 부족이면 '-'
     assert text.endswith(DISCLAIMER)
     assert "61%" not in out.out  # 화면에는 내용이 나오지 않음
+
+
+def test_morning_rule_only_listed_predictors():
+    """규칙 줄은 기록의 predictors 에 있는 예측기만 쓴다."""
+    rec = prediction("예측")
+    rec["predictors"] = ["기준 A2"]
+    lines = notify_slack.morning_text("2026-12-10", rec).splitlines()
+    assert lines[1:3] == ["시가가 전날 종가보다 높을 확률 (A2)", "판단: A2 는 50% 이상이면 '오름' 예측."]
+    rec["predictors"] = []
+    assert not any(ln.startswith("판단:") for ln in notify_slack.morning_text("2026-12-10", rec).splitlines())
 
 
 def test_morning_not_run(tmp_path, capsys, slack):
