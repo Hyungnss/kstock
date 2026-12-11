@@ -19,6 +19,7 @@ python -m venv .venv
 - 의존성: `requirements.txt` 는 실행에 필요한 직접 의존(== 고정), `requirements-dev.txt` 는 그에 더해 개발용(pytest), `constraints.txt` 는 CI 가 설치한 전체 패키지 버전이다. 실행만 할 때는 `pip install -r requirements.txt -c constraints.txt`. 버전을 올릴 때는 세 파일을 함께 고쳐 PR 로 올리고 CI 로 확인한다.
 - 데이터 출처와 코드 표: `docs/data-sources.md`
 - 쓸 수 있는 시각 표: `docs/availability.md`
+- Mac 실행 요청기(kstock-records workflow 를 시각에 맞춰 요청): `docs/mac-trigger.md`
 
 ## 한국 시세 받기
 
