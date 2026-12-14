@@ -9,7 +9,7 @@
   (알림 실패로 workflow 를 실패시키지 않는다). 메시지 내용(확률·가격)도 화면에 내지 않는다.
 - 표준 라이브러리 urllib 로 JSON {"text": ...} 을 POST 한다. 시간 제한 10초.
 - 중복 방지는 부르는 쪽(workflow)이 한다: 새 커밋이 생겼을 때만, 새로 생긴 채점 파일만 넘긴다.
-- 메시지(Slack mrkdwn, 표 대신 줄 단위). 끝에 '참고 정보이며 투자 판단은 본인이 합니다.'
+- 메시지(Slack mrkdwn, 표 대신 줄 단위). 예측기 이름은 기준 A2 → '최근 60일', 기준 A → '장기 평균'. 끝에 '참고 정보이며 투자 판단은 본인이 합니다.'
   1. morning: 예측일, 판단 규칙 한 줄, 대상별(한글 이름) 기준 A2·A 의 '시가가 전날 종가보다 높을 확률', 예상 갭 %, A2 80% 구간.
      미실행이면 '오늘 예측 미실행: 이유' 한 줄.
   2. scores: 넘겨받은 새 채점 파일마다 대상별 실제 방향, 예측기별 적중, 예상 시가 오차 %, 구간 안/밖.
@@ -33,16 +33,23 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import score_predictions  # noqa: E402
 from kstock.briefing import DISCLAIMER, INDEX_CODES, PROB_LABEL, _day, _missing, _num, _pct  # noqa: E402
+from kstock.price import STOCK_MARKET, price_from_gap  # noqa: E402
 
 ENV = "SLACK_WEBHOOK_URL"
 TIMEOUT = 10
 NAMES = {"코스피": "코스피", "코스닥": "코스닥", "005930": "삼성전자", "000660": "SK하이닉스", "042700": "한미반도체"}
 MAIN, OTHER = "기준 A2", "기준 A"
-SHORT = {MAIN: "A2", OTHER: "A"}
-RULE = {MAIN: "A2 는 50% 이상이면 '오름' 예측",
-        OTHER: "A 는 확률과 상관없이 늘 '오름'(A 의 확률은 지금까지 오른 날 비율)"}
+# 슬랙에서는 기록의 예측기 이름(기준 A2/A) 대신 뜻이 드러나는 이름을 쓴다 (사용자 요청 2026-12-14)
+SHORT = {MAIN: "최근 60일", OTHER: "장기 평균"}
+UP, DOWN = "▲ 오름", "▼ 내림"
+HIT, MISS = "⭕ 맞음", "❌ 틀림"
+GUIDE = {MAIN: "최근 60일 = 최근 60거래일 중 시가가 전날 종가보다 오른 날의 비율. 50% 이상이면 '오름' 예측.",
+         OTHER: "장기 평균 = 2020년부터 전체 기간의 같은 비율. 비교용 기준이라 늘 '오름'으로 칩니다."}
+REF_NOTE = ("참고 가격 = 아침에 가진 마지막 종가 × (1 + 시가 등락 예상). 시세가 하루 늦게 공개돼 전날 종가가 아니므로 "
+            "그 사이 움직임만큼 어긋날 수 있습니다.")
+NOTE = "아직 해외 시장 정보를 쓰지 않는 기본 예측입니다. 앞으로 나올 예측기를 이 기준과 비교합니다."
 # 비교표 짝 비교(A = 기준 A2, B = 기준 A)의 판정을 슬랙에서 바로 읽히게 바꾼다
-PAIR_VERDICT = {"A 가 나음": "A2 가 나음", "B 가 나음": "A 가 나음", "차이 없음": "차이 없음"}
+PAIR_VERDICT = {"A 가 나음": f"{SHORT[MAIN]}이 나음", "B 가 나음": f"{SHORT[OTHER]}이 나음", "차이 없음": "차이 없음"}
 
 
 def _name(code):
@@ -53,40 +60,73 @@ def _gap(g):
     return f"{g * 100:+.2f}%"
 
 
+def _arrow(direction):
+    return {"오름": UP, "내림": DOWN}.get(direction, direction)
+
+
 # --- 메시지 ---------------------------------------------------------------
+
+def _morning_target(x, code, entry, names):
+    probs = entry.get("prob_up", {})
+    if all(probs.get(n) is None for n in names):
+        return [f"*{_name(code)}*  {_missing(entry)}"]
+    main = probs.get(MAIN) if MAIN in names else None
+    if main is not None:
+        head = f"*{_name(code)}*  {UP if main >= 0.5 else DOWN} 예상  (오를 확률 {_pct(main)}"
+    else:
+        head = f"*{_name(code)}*  {SHORT[MAIN]} 예측 없음  ("
+    if OTHER in names and probs.get(OTHER) is not None:
+        head += ("" if head.endswith("(") else ", ") + f"{SHORT[OTHER]} {_pct(probs[OTHER])}"
+    lines = [head + ")"]
+    price = (entry.get("price") or {}).get(MAIN) if MAIN in names else None
+    if price:
+        lines.append(f"      시가 등락 예상 {_gap(price['gap'])}  ·  80% 확률 범위 {_gap(price['low'])} ~ {_gap(price['high'])}")
+        lines += _price_line(x, code, entry, price)
+    return lines
+
+
+def _price_line(x, code, entry, price):
+    """원 단위 한 줄. 전날 종가를 알면 예상 시가, 모르면 마지막 종가로 계산한 참고 가격(날짜 표시)."""
+    if code not in INDEX_CODES and code not in STOCK_MARKET:
+        return []
+    if entry.get("prev_close") is not None:
+        base, label, when = entry["prev_close"], "예상 시가", ""
+    elif entry.get("last_close"):
+        base, label = entry["last_close"]["close"], "참고 가격 약"
+        when = f"  ({entry['last_close']['date'][5:]} 종가 기준)"
+    else:
+        return []
+    source = "datagokr_index" if code in INDEX_CODES else "datagokr_stock"
+    day = datetime.date.fromisoformat(x)
+    open_, low, high = (_num(price_from_gap(base, price[k], day, source, code), code) for k in ("gap", "low", "high"))
+    unit = "" if code in INDEX_CODES else "원"
+    return [f"      {label} {open_}{unit}  ·  80% 범위 {low} ~ {high}{unit}{when}"]
+
 
 def morning_text(x, prediction):
     """아침 예측 메시지. prediction 은 predictions/YYYY/X.json 내용(없으면 None)."""
-    head = f"*kstock 아침 예측* {_day(x)}"
+    head = f"*kstock 아침 예측 · {_day(x)}*"
     if prediction is None or prediction.get("status") != "예측":
         status = "미실행" if prediction is None else prediction.get("status", "미실행")
         reason = "예측 기록 없음" if prediction is None else prediction.get("reason") or "이유 없음"
         return "\n".join([head, f"오늘 예측 {status}: {reason}", DISCLAIMER])
     names = [n for n in (MAIN, OTHER) if n in prediction.get("predictors", [])]
-    lines = [head, f"{PROB_LABEL} ({' · '.join(SHORT[n] for n in names)})"]
-    if names:  # 기록의 predictors 에 있는 예측기 규칙만
-        lines.append("판단: " + ", ".join(RULE[n] for n in names) + ".")
+    lines = [head, "오늘 시가가 어제 종가보다 오를까요?", ""]
     for code, entry in prediction.get("targets", {}).items():
-        probs = entry.get("prob_up", {})
-        if all(probs.get(n) is None for n in names):
-            lines.append(f"• *{_name(code)}*: {_missing(entry)}")
-            continue
-        parts = [" · ".join(f"{SHORT[n]} {_pct(probs.get(n))}" for n in names)]
-        prices = entry.get("price") or {}
-        gaps = [f"{SHORT[n]} {_gap(prices[n]['gap'])}" for n in names if prices.get(n)]
-        if gaps:
-            parts.append("예상 갭 " + " · ".join(gaps))
-        if prices.get(MAIN):
-            parts.append(f"A2 80% 구간 {_gap(prices[MAIN]['low'])} ~ {_gap(prices[MAIN]['high'])}")
-        lines.append(f"• *{_name(code)}*: " + " | ".join(parts))
+        lines += _morning_target(x, code, entry, names)
+    if names:
+        lines += ["", "_읽는 법_"] + [f"• {GUIDE[n]}" for n in names]
+        if any(t.get("prev_close") is None and t.get("last_close") for t in prediction.get("targets", {}).values()):
+            lines.append(f"• {REF_NOTE}")
+        lines.append(f"• {NOTE}")
     lines.append(DISCLAIMER)
     return "\n".join(lines)
 
 
 def _price_text(code, s):
     unit = "" if code in INDEX_CODES else "원"
-    head = f"예상 시가 {_num(s['open'], code)}{unit}, " if s.get("open") is not None else ""
-    return f"{head}실제 시가 대비 오차 {s['abs_err_pct']:.2f}% (80% 구간 {'안' if s['in_interval'] else '밖'})"
+    head = f"예상 시가 {_num(s['open'], code)}{unit} → " if s.get("open") is not None else ""
+    return f"{head}실제와 {s['abs_err_pct']:.2f}% 차이 (80% 범위 {'안' if s['in_interval'] else '밖'})"
 
 
 def _why(target):
@@ -96,7 +136,7 @@ def _why(target):
 
 def _score_target(code, target):
     if target.get("label_status") != "완료":
-        return f"• *{_name(code)}*: {target.get('label_status') or '채점 못 함'}{_why(target)}"
+        return f"*{_name(code)}*  {target.get('label_status') or '채점 못 함'}{_why(target)}"
     parts = []
     for name in (MAIN, OTHER):
         p = target.get("predictions", {}).get(name)
@@ -107,29 +147,34 @@ def _score_target(code, target):
         elif p.get("hit") is None:
             parts.append(f"{SHORT[name]} 보합(채점 제외)")
         else:
-            parts.append(f"{SHORT[name]} {'적중' if p['hit'] else '빗나감'}")
+            parts.append(f"{SHORT[name]} {HIT if p['hit'] else MISS}")
+    head = f"*{_name(code)}*  실제 {_arrow(target['direction'])}  |  " + (" · ".join(parts) or "예측 없음" + _why(target))
     price = (target.get("price") or {}).get(MAIN)
-    if price:
-        parts.append(f"A2 {_price_text(code, price)}")
-    return f"• *{_name(code)}*: 실제 {target['direction']} → " + (", ".join(parts) or "예측 없음" + _why(target))
+    return head + (f"\n      {_price_text(code, price)}" if price else "")
 
 
 def scores_text(scores, cumulative):
     """새 채점 메시지. scores 는 새로 생긴 채점 파일 내용 목록, cumulative 는 score_predictions.cumulative()."""
-    lines = ["*kstock 채점*"]
+    lines = []
     for score in sorted(scores, key=lambda s: s["x"]):
         if score.get("status") != "채점":
-            lines.append(f"{_day(score['x'])} {score.get('status')}: {score.get('reason') or '이유 없음'}")
+            lines += [f"*kstock 채점 · {_day(score['x'])}* {score.get('status')}: {score.get('reason') or '이유 없음'}", ""]
             continue
-        lines.append(f"{_day(score['x'])}")
+        lines += [f"*kstock 채점 · {_day(score['x'])} 예측 결과*"]
         lines += [_score_target(code, t) for code, t in score.get("targets", {}).items()]
+        lines.append("")
+    lines.append("*누적 성적* (5개 품목 합계)")
+    held = False
     for name in (MAIN, OTHER):
         total = (cumulative or {}).get(name, {}).get("전체")
         if total is None:
-            lines.append(f"누적 ({SHORT[name]}): 채점된 날 없음")
-        else:
-            lines.append(f"누적 ({SHORT[name]}): 적중률 {total['hit_rate'] * 100:.0f}% "
-                         f"(채점 {total['days']}일, {total['verdict']})")
+            lines.append(f"• {SHORT[name]}: 채점된 날 없음")
+            continue
+        hits = round(total["hit_rate"] * total["n"])
+        lines.append(f"• {SHORT[name]}: {total['n']}번 중 {hits}번 맞음 ({total['hit_rate'] * 100:.0f}%, 채점 {total['days']}일)")
+        held = held or total["verdict"] == score_predictions.HELD
+    if held:
+        lines.append(f"_{score_predictions.MIN_DAYS}거래일이 쌓이기 전에는 운의 영향이 커서 어느 쪽이 나은지 판단하지 않습니다._")
     lines.append(DISCLAIMER)
     return "\n".join(lines)
 
@@ -162,27 +207,28 @@ def weekly_text(report_name, report):
             cur.setdefault("cov", {})[m.group(1)] = (float(m.group(3)), m.group(4).strip())
         elif (m := _ROW.match(line)) and m.group(5) != "-":
             cur.setdefault("hit", {})[m.group(1)] = float(m.group(5))
-    lines = [f"*kstock 주간 비교표* ({report_name}, 과거 재현)"]
+    lines = [f"*kstock 주간 비교표* ({report_name})", "_과거 데이터로 매달 다시 학습해 계산한 성적입니다 (실제로 그날 낸 예측 아님)._", ""]
     for code, s in sections.items():
         if not s:
-            lines.append(f"• *{_name(code)}*: 자료 없음")
+            lines.append(f"*{_name(code)}*  자료 없음")
             continue
         parts = []
         if "up" in s:
-            parts.append(f"오른 날 {s['up'] * 100:.0f}%")
+            parts.append(f"실제 오른 날 {s['up'] * 100:.0f}%")
         hit = s.get("hit", {})
         if hit:
-            parts.append("적중률 " + " · ".join(f"{SHORT[n]} {hit[n] * 100:.0f}%" for n in (MAIN, OTHER) if n in hit))
+            parts.append("맞힌 비율 " + " · ".join(f"{SHORT[n]} {hit[n] * 100:.0f}%" for n in (MAIN, OTHER) if n in hit))
         if "pair" in s:
-            parts.append(f"A2 vs A(Brier): {PAIR_VERDICT.get(s['pair'], s['pair'])}")
+            parts.append(f"확률 정확도: {PAIR_VERDICT.get(s['pair'], s['pair'])}")
         cov = s.get("cov", {})
         if cov:
-            parts.append("80% 구간 " + " · ".join(f"{SHORT[n]} {cov[n][0] * 100:.0f}%({cov[n][1]})"
+            parts.append("80% 범위 적중 " + " · ".join(f"{SHORT[n]} {cov[n][0] * 100:.0f}%({cov[n][1]})"
                                                 for n in (MAIN, OTHER) if n in cov))
-        lines.append(f"• *{_name(code)}*: " + " | ".join(parts))
-    if len(lines) == 1:
+        lines.append(f"*{_name(code)}*" + "".join(f"\n      {x}" for x in parts))
+    if len(lines) == 3:
         lines.append("요약할 대상이 없습니다. 비교표 파일을 직접 보세요.")
-    lines.append("기준 A 는 늘 '오름'이라 적중률은 50% 가 아니라 오른 날 비율과 비교합니다.")
+    lines += ["", "_읽는 법_", f"• {GUIDE[MAIN]}", f"• {GUIDE[OTHER]} 그래서 장기 평균의 맞힌 비율은 실제 오른 날 비율과 같습니다.",
+              "• 확률 정확도는 확률이 실제 결과와 얼마나 가까웠는지(Brier 점수)를 두 예측기끼리 비교한 결과입니다."]
     lines.append(DISCLAIMER)
     return "\n".join(lines)
 

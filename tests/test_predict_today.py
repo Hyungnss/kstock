@@ -75,6 +75,9 @@ def test_values_after_t_are_not_used(tmp_path, capsys):
     assert later["last_scored_date"] == "2026-11-27"
     # 전날(12-08) 종가는 T 에는 공개 전이라 없고, 14:00 이면 있다. 예측가 갭률은 학습(T0)이 같으므로 T 와 다르지 않다
     assert entry["prev_close"] is None and later["prev_close"] is not None
+    # 마지막 종가는 T 에 손에 있던 마지막 날(12-07)의 것. 14:00 이면 12-08
+    assert entry["last_close"]["date"] == "2026-12-07" and isinstance(entry["last_close"]["close"], float)
+    assert later["last_close"]["date"] == "2026-12-08" and later["last_close"]["close"] == later["prev_close"]
     assert set(entry["price"]["기준 A"]) == {"gap", "low", "high"}
     assert entry["price"]["기준 A"]["low"] <= entry["price"]["기준 A"]["gap"] <= entry["price"]["기준 A"]["high"]
 
