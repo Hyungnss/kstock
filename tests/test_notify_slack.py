@@ -229,3 +229,20 @@ def test_bad_url_and_broken_input(tmp_path, capsys, monkeypatch):
     write(tmp_path, "scores/2026/2026-12-10.json", "{깨진 json")
     code, out = run(capsys, "scores", "--records", str(tmp_path), "scores/2026/2026-12-10.json")
     assert code == 0 and out.out.startswith("경고: 슬랙 메시지를 만들지 못했습니다")
+
+
+def test_morning_reference_price():
+    """전날 종가가 없으면 마지막 종가로 '참고 가격'(날짜 표시), 있으면 '예상 시가'. 숫자는 가짜."""
+    rec = prediction("예측")
+    entry = rec["targets"]["005930"]
+    entry["price"]["기준 A2"] = {"gap": 0.01, "low": -0.02, "high": 0.03}
+    entry["prev_close"], entry["last_close"] = None, {"date": "2026-12-08", "close": 70_000.0}
+    text = notify_slack.morning_text("2026-12-10", rec)
+    assert "      참고 가격 약 70,700원  ·  80% 범위 68,600 ~ 72,100원  (12-08 종가 기준)" in text
+    assert "• 참고 가격 = 아침에 가진 마지막 종가" in text
+    entry["prev_close"] = 70_000.0
+    text = notify_slack.morning_text("2026-12-10", rec)
+    assert "      예상 시가 70,700원  ·  80% 범위 68,600 ~ 72,100원\n" in text
+    assert "참고 가격" not in text
+    entry["prev_close"], entry["last_close"] = None, None  # 옛 기록(last_close 없음)은 % 만
+    assert "원  ·  80% 범위" not in notify_slack.morning_text("2026-12-10", rec).split("*삼성전자*")[1].split("*")[0]

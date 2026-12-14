@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import score_predictions  # noqa: E402
 from kstock.briefing import DISCLAIMER, INDEX_CODES, PROB_LABEL, _day, _missing, _num, _pct  # noqa: E402
+from kstock.price import STOCK_MARKET, price_from_gap  # noqa: E402
 
 ENV = "SLACK_WEBHOOK_URL"
 TIMEOUT = 10
@@ -44,6 +45,8 @@ UP, DOWN = "▲ 오름", "▼ 내림"
 HIT, MISS = "⭕ 맞음", "❌ 틀림"
 GUIDE = {MAIN: "최근 60일 = 최근 60거래일 중 시가가 전날 종가보다 오른 날의 비율. 50% 이상이면 '오름' 예측.",
          OTHER: "장기 평균 = 2020년부터 전체 기간의 같은 비율. 비교용 기준이라 늘 '오름'으로 칩니다."}
+REF_NOTE = ("참고 가격 = 아침에 가진 마지막 종가 × (1 + 시가 등락 예상). 시세가 하루 늦게 공개돼 전날 종가가 아니므로 "
+            "그 사이 움직임만큼 어긋날 수 있습니다.")
 NOTE = "아직 해외 시장 정보를 쓰지 않는 기본 예측입니다. 앞으로 나올 예측기를 이 기준과 비교합니다."
 # 비교표 짝 비교(A = 기준 A2, B = 기준 A)의 판정을 슬랙에서 바로 읽히게 바꾼다
 PAIR_VERDICT = {"A 가 나음": f"{SHORT[MAIN]}이 나음", "B 가 나음": f"{SHORT[OTHER]}이 나음", "차이 없음": "차이 없음"}
@@ -63,7 +66,7 @@ def _arrow(direction):
 
 # --- 메시지 ---------------------------------------------------------------
 
-def _morning_target(code, entry, names):
+def _morning_target(x, code, entry, names):
     probs = entry.get("prob_up", {})
     if all(probs.get(n) is None for n in names):
         return [f"*{_name(code)}*  {_missing(entry)}"]
@@ -78,7 +81,26 @@ def _morning_target(code, entry, names):
     price = (entry.get("price") or {}).get(MAIN) if MAIN in names else None
     if price:
         lines.append(f"      시가 등락 예상 {_gap(price['gap'])}  ·  80% 확률 범위 {_gap(price['low'])} ~ {_gap(price['high'])}")
+        lines += _price_line(x, code, entry, price)
     return lines
+
+
+def _price_line(x, code, entry, price):
+    """원 단위 한 줄. 전날 종가를 알면 예상 시가, 모르면 마지막 종가로 계산한 참고 가격(날짜 표시)."""
+    if code not in INDEX_CODES and code not in STOCK_MARKET:
+        return []
+    if entry.get("prev_close") is not None:
+        base, label, when = entry["prev_close"], "예상 시가", ""
+    elif entry.get("last_close"):
+        base, label = entry["last_close"]["close"], "참고 가격 약"
+        when = f"  ({entry['last_close']['date'][5:]} 종가 기준)"
+    else:
+        return []
+    source = "datagokr_index" if code in INDEX_CODES else "datagokr_stock"
+    day = datetime.date.fromisoformat(x)
+    open_, low, high = (_num(price_from_gap(base, price[k], day, source, code), code) for k in ("gap", "low", "high"))
+    unit = "" if code in INDEX_CODES else "원"
+    return [f"      {label} {open_}{unit}  ·  80% 범위 {low} ~ {high}{unit}{when}"]
 
 
 def morning_text(x, prediction):
@@ -91,9 +113,12 @@ def morning_text(x, prediction):
     names = [n for n in (MAIN, OTHER) if n in prediction.get("predictors", [])]
     lines = [head, "오늘 시가가 어제 종가보다 오를까요?", ""]
     for code, entry in prediction.get("targets", {}).items():
-        lines += _morning_target(code, entry, names)
+        lines += _morning_target(x, code, entry, names)
     if names:
-        lines += ["", "_읽는 법_"] + [f"• {GUIDE[n]}" for n in names] + [f"• {NOTE}"]
+        lines += ["", "_읽는 법_"] + [f"• {GUIDE[n]}" for n in names]
+        if any(t.get("prev_close") is None and t.get("last_close") for t in prediction.get("targets", {}).values()):
+            lines.append(f"• {REF_NOTE}")
+        lines.append(f"• {NOTE}")
     lines.append(DISCLAIMER)
     return "\n".join(lines)
 

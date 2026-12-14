@@ -36,7 +36,7 @@ set DATA_GO_KR_KEY=<공공데이터포털 인증키>
 `scripts/notify_slack.py` 는 kstock-records workflow 가 부른다. 주소는 환경변수 `SLACK_WEBHOOK_URL`(kstock-records Secrets)에서만 읽고, 없으면 건너뛴다(종료 코드 0). 주소와 메시지 내용은 출력하지 않고, 전송이 실패해도 경고 한 줄만 낸다(10초 제한).
 
 - 메시지에서는 예측기를 뜻으로 부른다: 기준 A2 → "최근 60일", 기준 A → "장기 평균". 아침·주간 메시지 끝에 "읽는 법" 설명을 붙인다.
-- `morning --records R --date X`: 아침 예측(품목별 오름·내림 예상, 오를 확률, 시가 등락 예상, 80% 확률 범위). 미실행이면 그 이유 한 줄
+- `morning --records R --date X`: 아침 예측(품목별 오름·내림 예상, 오를 확률, 시가 등락 예상, 80% 확률 범위, 원 단위 가격. 전날 종가가 아직 없으면 기록의 last_close 로 계산한 "참고 가격"과 그 종가 날짜). 미실행이면 그 이유 한 줄
 - `scores --records R <새 채점 파일...>`: 새로 채점된 날의 적중·예상 시가 오차·구간 안/밖과 누적 적중률. 파일이 없으면 보내지 않음
 - `weekly --report <eval-*.md>`: 주간 비교표 요약
 

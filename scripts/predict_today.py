@@ -16,6 +16,7 @@
 - 예측가(계획서 2장): 같은 학습(T0 까지의 완료 라벨 갭률)으로 PRICE_PREDICTORS 의 (갭률, 80% 아래, 위)를
   price 에 남긴다. 전날 종가는 보통 T 에 아직 없으므로(다음 날 13:00 공개) 가격은 채점 때 만든다.
   T 에 전날 종가가 손에 있으면 prev_close 에 남긴다(브리핑이 원 단위로 쓴다). 없으면 None.
+  T 에 손에 있던 마지막 종가는 last_close {"date", "close"} 로 남긴다(슬랙 아침 메시지의 '참고 가격'. 사용자 요청 2026-12-14).
 - 예측기: 기본 기준 A 와 기준 A2(최근 60개 완료일) 둘 다. A2 는 완료일이 60개가 안 되면 '학습 부족'으로
   확률·예측가를 None 으로 두고 이유를 error·price_error 에 남긴다(A 는 그대로 예측).
 - 입력 요약: 대상별로 T 에 손에 있던 행을 날짜 순으로 sha256 한 값(input_sha256)을 남긴다(계획서 4-6).
@@ -119,10 +120,13 @@ def predict_target(conn, source, code, x, t, names, t0=None):
     table = known_at(conn, source, code, t)
     entry = {"last_input_date": max(table["date"]) if len(table) else None,
              "input_sha256": input_sha256(table), "last_scored_date": None, "train_days": 0, "prob_up": {},
-             "price": {}, "prev_close": None}
+             "price": {}, "prev_close": None, "last_close": None}
     if not len(table):
         entry["error"] = "T 에 알던 값이 없음"
         return entry
+    last = table[table["date"] == max(table["date"])]
+    if not pd.isna(last["close"].iloc[0]):
+        entry["last_close"] = {"date": last["date"].iloc[0], "close": float(last["close"].iloc[0])}
     prev = table[table["date"] == previous_business_day(x).isoformat()]
     if len(prev):
         entry["prev_close"] = float(prev["close"].iloc[0])
