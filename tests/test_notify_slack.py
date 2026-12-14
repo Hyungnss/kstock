@@ -80,12 +80,12 @@ def test_morning_body(tmp_path, capsys, slack):
     [sent] = slack["bodies"]
     assert sent["path"] == SECRET_PATH and sent["type"].startswith("application/json")
     text = sent["json"]["text"]
-    assert text.startswith("*kstock 아침 예측* 2026-12-10(목)\n시가가 전날 종가보다 높을 확률 (A2 · A)\n"
-                           "판단: A2 는 50% 이상이면 '오름' 예측, "
-                           "A 는 확률과 상관없이 늘 '오름'(A 의 확률은 지금까지 오른 날 비율).\n")
-    assert ("• *삼성전자*: A2 45.2% · A 61% | 예상 갭 A2 +0.00% · A +0.28% | A2 80% 구간 -1.41% ~ +1.27%"
-            in text)
-    assert "• *코스피*: A2 - · A 60% | 예상 갭 A +0.10%" in text  # A2 학습 부족이면 '-'
+    assert text.startswith("*kstock 아침 예측 · 2026-12-10(목)*\n오늘 시가가 어제 종가보다 오를까요?\n\n")
+    assert ("*삼성전자*  ▼ 내림 예상  (오를 확률 45.2%, 장기 평균 61%)\n"
+            "      시가 등락 예상 +0.00%  ·  80% 확률 범위 -1.41% ~ +1.27%") in text
+    assert "*코스피*  최근 60일 예측 없음  (장기 평균 60%)\n" in text  # A2 학습 부족
+    assert "_읽는 법_\n• 최근 60일 = " in text and "• 장기 평균 = " in text
+    assert "기준 A" not in text and " A2 " not in text
     assert text.endswith(DISCLAIMER)
     assert "61%" not in out.out  # 화면에는 내용이 나오지 않음
 
@@ -94,16 +94,16 @@ def test_morning_rule_only_listed_predictors():
     """규칙 줄은 기록의 predictors 에 있는 예측기만 쓴다."""
     rec = prediction("예측")
     rec["predictors"] = ["기준 A2"]
-    lines = notify_slack.morning_text("2026-12-10", rec).splitlines()
-    assert lines[1:3] == ["시가가 전날 종가보다 높을 확률 (A2)", "판단: A2 는 50% 이상이면 '오름' 예측."]
+    text = notify_slack.morning_text("2026-12-10", rec)
+    assert "• 최근 60일 = " in text and "장기 평균" not in text
     rec["predictors"] = []
-    assert not any(ln.startswith("판단:") for ln in notify_slack.morning_text("2026-12-10", rec).splitlines())
+    assert "_읽는 법_" not in notify_slack.morning_text("2026-12-10", rec)
 
 
 def test_morning_not_run(tmp_path, capsys, slack):
     run(capsys, "morning", "--records", str(records(tmp_path, "미실행")), "--date", "2026-12-10")
     assert slack["bodies"][0]["json"]["text"].splitlines() == [
-        "*kstock 아침 예측* 2026-12-10(목)", "오늘 예측 미실행: 08:50 KST 까지 시작하지 못함", DISCLAIMER]
+        "*kstock 아침 예측 · 2026-12-10(목)*", "오늘 예측 미실행: 08:50 KST 까지 시작하지 못함", DISCLAIMER]
     run(capsys, "morning", "--records", str(tmp_path), "--date", "2026-12-11")  # 기록 파일 자체가 없음
     assert "오늘 예측 미실행: 예측 기록 없음" in slack["bodies"][1]["json"]["text"]
 
@@ -114,16 +114,19 @@ def test_scores_body(tmp_path, capsys, slack):
     assert code == 0
     assert_no_url(out, slack)
     lines = slack["bodies"][0]["json"]["text"].splitlines()
-    assert lines[:5] == [
-        "*kstock 채점*",
-        "2026-12-08(화)",
-        "• *삼성전자*: 실제 오름 → A2 빗나감, A 적중, "
-        "A2 예상 시가 71,500원, 실제 시가 대비 오차 1.50% (80% 구간 밖)",
-        "• *SK하이닉스*: 확인 필요 (기준가가 조정된 날)",
-        "2026-12-09(수) 미실행: 예측 기록 없음(실행되지 않음)",
+    assert lines[:7] == [
+        "*kstock 채점 · 2026-12-08(화) 예측 결과*",
+        "*삼성전자*  실제 ▲ 오름  |  최근 60일 ❌ 틀림 · 장기 평균 ⭕ 맞음",
+        "      예상 시가 71,500원 → 실제와 1.50% 차이 (80% 범위 밖)",
+        "*SK하이닉스*  확인 필요 (기준가가 조정된 날)",
+        "",
+        "*kstock 채점 · 2026-12-09(수)* 미실행: 예측 기록 없음(실행되지 않음)",
+        "",
     ]
     # 누적은 채점 파일 전체(score_predictions.cumulative)에서. 가짜 기록은 A 적중 1/1, A2 0/1
-    assert lines[5:] == ["누적 (A2): 적중률 0% (채점 1일, 판단 보류)", "누적 (A): 적중률 100% (채점 1일, 판단 보류)",
+    assert lines[7:] == ["*누적 성적* (5개 품목 합계)",
+                         "• 최근 60일: 1번 중 0번 맞음 (0%, 채점 1일)", "• 장기 평균: 1번 중 1번 맞음 (100%, 채점 1일)",
+                         "_120거래일이 쌓이기 전에는 운의 영향이 커서 어느 쪽이 나은지 판단하지 않습니다._",
                          DISCLAIMER]
 
 
@@ -140,10 +143,10 @@ def test_weekly_from_real_report(tmp_path, capsys, slack):
     code, out = run(capsys, "weekly", "--report", str(report))
     assert code == 0
     lines = slack["bodies"][0]["json"]["text"].splitlines()
-    assert lines[0] == "*kstock 주간 비교표* (eval-20261208.md, 과거 재현)"
-    assert "• *코스피*: 자료 없음" in lines
-    [samsung] = [ln for ln in lines if ln.startswith("• *삼성전자*")]
-    for part in ("오른 날 ", "적중률 A2 ", " · A ", "A2 vs A(Brier): ", "80% 구간 A2 "):
+    assert lines[0] == "*kstock 주간 비교표* (eval-20261208.md)"
+    assert "*코스피*  자료 없음" in lines
+    samsung = "\n".join(lines[lines.index("*삼성전자*"):lines.index("*삼성전자*") + 5])
+    for part in ("실제 오른 날 ", "맞힌 비율 최근 60일 ", " · 장기 평균 ", "확률 정확도: ", "80% 범위 적중 최근 60일 "):
         assert part in samsung, part
     assert lines[-1] == DISCLAIMER
 
@@ -160,29 +163,31 @@ def test_weekly_parses_known_lines():
         "| 기준 A vs 갭 0 | 9 | 0.7000 | 0.7100 | -0.0100 | [-0.02, 0.00] | 차이 없음 |",
         "| 기준 A | 9 | 0.7778 | [0.5000, 1.0000] | 맞음 |", "| 기준 A2 | 9 | 0.6667 | [0.3000, 0.9000] | 구간이 좁음 |"])
     text = notify_slack.weekly_text("eval-x.md", report)
-    assert ("• *SK하이닉스*: 오른 날 55% | 적중률 A2 44% · A 56% | A2 vs A(Brier): 차이 없음 | "
-            "80% 구간 A2 67%(구간이 좁음) · A 78%(맞음)") in text.splitlines()
+    assert ("*SK하이닉스*\n      실제 오른 날 55%\n      맞힌 비율 최근 60일 44% · 장기 평균 56%\n"
+            "      확률 정확도: 차이 없음\n"
+            "      80% 범위 적중 최근 60일 67%(구간이 좁음) · 장기 평균 78%(맞음)") in text
 
 
 
-@pytest.mark.parametrize("verdict, shown", [("A 가 나음", "A2 가 나음"), ("B 가 나음", "A 가 나음"),
+@pytest.mark.parametrize("verdict, shown", [("A 가 나음", "최근 60일이 나음"), ("B 가 나음", "장기 평균이 나음"),
                                             ("차이 없음", "차이 없음")])
 def test_weekly_pair_verdict_named(verdict, shown):
     """비교표의 A/B(= A2/A)를 슬랙에서는 예측기 이름으로 쓴다."""
     report = "\n".join([
         "## 000660", "짝 비교 (Brier, A = 기준 A2, B = 기준 A, 차이 = A - B)", "",
         f"| 9 | 0.0300 | [0.0100, 0.0500] | {verdict} | 1 | 0 | 0 |"])
-    [line] = [ln for ln in notify_slack.weekly_text("eval-x.md", report).splitlines() if "SK하이닉스" in ln]
-    assert line == f"• *SK하이닉스*: A2 vs A(Brier): {shown}"
+    text = notify_slack.weekly_text("eval-x.md", report)
+    assert f"*SK하이닉스*\n      확률 정확도: {shown}\n" in text
+    line = text.split("*SK하이닉스*")[1].split("\n\n")[0]
     assert " B " not in line
 
 
 def test_score_target_reasons():
     no_pred = {"label_status": "완료", "direction": "내림", "predictions": {}, "reason": "T 에 알던 값이 없음"}
-    assert notify_slack._score_target("코스피", no_pred) == "• *코스피*: 실제 내림 → 예측 없음 (T 에 알던 값이 없음)"
+    assert notify_slack._score_target("코스피", no_pred) == "*코스피*  실제 ▼ 내림  |  예측 없음 (T 에 알던 값이 없음)"
     del no_pred["reason"]
-    assert notify_slack._score_target("코스피", no_pred) == "• *코스피*: 실제 내림 → 예측 없음"
-    assert notify_slack._score_target("코스닥", {"label_status": "대기"}) == "• *코스닥*: 대기"
+    assert notify_slack._score_target("코스피", no_pred) == "*코스피*  실제 ▼ 내림  |  예측 없음"
+    assert notify_slack._score_target("코스닥", {"label_status": "대기"}) == "*코스닥*  대기"
 
 
 # --- 건너뜀·실패 --------------------------------------------------------
